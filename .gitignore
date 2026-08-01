@@ -1,0 +1,33 @@
+# macOS
+.DS_Store
+
+# Xcode / Swift build outputs
+.xcode-derived/
+DerivedData/
+build/
+*.xcarchive/
+*.ipa
+*.dSYM/
+*.dSYM.zip
+*.xcresult
+
+# User-local Xcode state
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+
+# Secrets / local configuration
+.env
+.env.*
+*.env
+**/GoogleService-Info.plist
+*.p8
+*.p12
+*.mobileprovision
+*.cer
+*.key
+*.pem
+
+# Logs
+*.log
+firebase-debug.log
