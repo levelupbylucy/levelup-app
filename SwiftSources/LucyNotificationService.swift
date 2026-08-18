@@ -6,28 +6,28 @@ extension Notification.Name {
 }
 
 enum LucyNotificationCopy {
-    static let morningTitle = "Zpráva od Lucy"
-    static let morningBody = "Dobré ráno. Dneska stačí začít jedním malým krokem."
-    static let afternoonTitle = "Lucy se hlásí"
-    static let afternoonBody = "Už se dnes něco povedlo uzavřít?"
-    static let streakRiskTitle = "Tvůj streak ještě žije"
-    static let streakRiskBody = "Stačí dokončit dnešní kroky a momentum pokračuje."
-    static let eveningTitle = "Krátký check-in od Lucy"
-    static let eveningBody = "Máš dnes hotovo? Otevři dnešní tasky a odškrtni svůj malý krok."
-    static let completedTitle = "Lucy je na tebe pyšná"
-    static let completedBody = "Tohle byl silný den. Dneska máš hotovo 🤍"
-    static let inactivityTitle = "Zpráva od Lucy"
-    static let inactivityBody = "Jsem tady. Pojď udělat jeden malý návrat."
-    static let returnTitle = "Lucy tě vítá zpátky"
-    static let returnBody = "Neřešíme pauzu. Dneska jen navážeme."
-    static let weeklyVideoTitle = "Nové video od Lucy"
-    static let weeklyVideoBody = "Lucy ti poslala nový pondělní focus. Mrkni na Motivate."
+    static let morningTitle = "Message from Lucy"
+    static let morningBody = "Good morning. Today, one small step is enough to begin."
+    static let afternoonTitle = "Lucy checking in"
+    static let afternoonBody = "Have you completed one thing today?"
+    static let streakRiskTitle = "Your streak is still alive"
+    static let streakRiskBody = "Finish today's steps and keep your momentum going."
+    static let eveningTitle = "A quick check-in from Lucy"
+    static let eveningBody = "Are you done for today? Open your tasks and check off one small step."
+    static let completedTitle = "Lucy is proud of you"
+    static let completedBody = "That was a strong day. You are done for today."
+    static let inactivityTitle = "Message from Lucy"
+    static let inactivityBody = "I am here. Let's make one small return."
+    static let returnTitle = "Lucy welcomes you back"
+    static let returnBody = "No need to overthink the pause. Today, we simply continue."
+    static let weeklyVideoTitle = "New video from Lucy"
+    static let weeklyVideoBody = "Lucy sent you a new Monday focus. Take a look in Motivate."
 
     static let streakMilestones = [
-        3: "Tři dny v řadě. Začínáš budovat momentum.",
-        7: "Týden konzistence. Tohle už není náhoda.",
-        14: "Dva týdny. Tvoje nová verze už má rytmus.",
-        30: "Třicet dní. Tohle je skutečná změna."
+        3: "Three days in a row. You are starting to build momentum.",
+        7: "One week of consistency. This is no accident.",
+        14: "Two weeks. Your next version already has rhythm.",
+        30: "Thirty days. This is real change."
     ]
 }
 
@@ -84,16 +84,20 @@ final class LucyNotificationService: NSObject, UNUserNotificationCenterDelegate 
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
         let request = response.notification.request
         let route = request.content.userInfo["route"] as? String
 
         if request.identifier == Self.futureLetterReminderId || route == "future_letter" {
-            await MainActor.run {
+            UserDefaults.standard.set(true, forKey: "level_up_pending_future_letter_open")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 NotificationCenter.default.post(name: .levelUpFutureLetterRequested, object: nil)
             }
         }
+
+        completionHandler()
     }
 
     func requestPermission() async -> Bool {
@@ -269,7 +273,7 @@ final class LucyNotificationService: NSObject, UNUserNotificationCenterDelegate 
 
         await showNow(
             id: storageKey,
-            title: "Zpráva od Lucy",
+            title: "Message from Lucy",
             body: body,
             payload: "levelup://home/progress"
         )
@@ -378,12 +382,12 @@ final class LucyNotificationService: NSObject, UNUserNotificationCenterDelegate 
     private func registerLucyCategories() {
         let openTasks = UNNotificationAction(
             identifier: Self.lucyOpenTasksActionId,
-            title: "Ano, odškrtnout",
+            title: "Yes, check it off",
             options: [.foreground]
         )
         let notYet = UNNotificationAction(
             identifier: Self.lucyNotYetActionId,
-            title: "Ještě ne",
+            title: "Not yet",
             options: []
         )
         let category = UNNotificationCategory(

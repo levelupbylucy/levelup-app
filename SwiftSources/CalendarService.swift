@@ -63,7 +63,7 @@ struct CalendarService {
                 )
             }
 
-            let goalDeadline = goal.milestones.compactMap(\.dueDate).max().flatMap { dueDate -> CalendarDeadline? in
+            let goalDeadline = goalDeadlineDate(for: goal).flatMap { dueDate -> CalendarDeadline? in
                 guard calendar.isDate(dueDate, inSameDayAs: normalized) else { return nil }
                 return CalendarDeadline(
                     id: "\(goal.id)_goal_deadline",
@@ -76,6 +76,30 @@ struct CalendarService {
 
             return milestoneDeadlines + [goalDeadline].compactMap { $0 }
         }
+    }
+
+    private func goalDeadlineDate(for goal: Goal) -> Date? {
+        if let dueDate = goal.milestones.compactMap(\.dueDate).max() {
+            return dueDate
+        }
+
+        let trimmed = goal.timeline.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty == false else { return nil }
+
+        let formatter = DateFormatter()
+        formatter.locale = .current
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        if let date = formatter.date(from: trimmed) {
+            return date
+        }
+
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        if let date = formatter.date(from: trimmed) {
+            return date
+        }
+
+        return nil
     }
 
     func visibleMonths(from start: Date = Date(), through end: Date) -> [Date] {

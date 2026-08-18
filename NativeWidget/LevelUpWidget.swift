@@ -1,5 +1,6 @@
 import AppIntents
 import ActivityKit
+import AudioToolbox
 import SwiftUI
 import WidgetKit
 
@@ -49,10 +50,45 @@ struct LevelUpTask: Codable, Hashable, Identifiable {
     }
 }
 
+struct LevelUpHabit: Codable, Hashable, Identifiable {
+    let id: String
+    let title: String
+    let iconName: String
+    var completed: Bool
+
+    init(id: String, title: String, iconName: String, completed: Bool) {
+        self.id = id.isEmpty ? LevelUpHabit.fallbackId(for: title) : id
+        self.title = title.isEmpty ? "Habit" : title
+        self.iconName = iconName.isEmpty ? "checkmark" : iconName
+        self.completed = completed
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let title = try container.decodeIfPresent(String.self, forKey: .title) ?? "Habit"
+        let id = try container.decodeIfPresent(String.self, forKey: .id) ?? LevelUpHabit.fallbackId(for: title)
+        let iconName = try container.decodeIfPresent(String.self, forKey: .iconName) ?? "checkmark"
+        let completed = try container.decodeIfPresent(Bool.self, forKey: .completed) ?? false
+        self.init(id: id, title: title, iconName: iconName, completed: completed)
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, title, iconName, completed }
+
+    private static func fallbackId(for title: String) -> String {
+        title.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    }
+}
+
 struct LevelUpEntry: TimelineEntry {
     let date: Date
     let quoteOfTheDay: String
     let tasks: [LevelUpTask]
+    let habits: [LevelUpHabit]
+    let quoteBackgroundHex: Int
+    let quoteTextHex: Int
+    let quoteOverlayOpacity: Double
 }
 
 enum LevelUpWidgetStore {
@@ -72,7 +108,15 @@ enum LevelUpWidgetStore {
         let quote = defaults?.string(forKey: "widget_quote")
             ?? defaults?.string(forKey: "quoteOfTheDay")
             ?? quoteForToday()
-        return LevelUpEntry(date: Date(), quoteOfTheDay: quote, tasks: readTasks())
+        return LevelUpEntry(
+            date: Date(),
+            quoteOfTheDay: quote,
+            tasks: readTasks(),
+            habits: readHabits(),
+            quoteBackgroundHex: defaults?.integer(forKey: "widget_quote_background_hex") ?? 0x000000,
+            quoteTextHex: defaults?.integer(forKey: "widget_quote_text_hex") ?? 0xFFFFFF,
+            quoteOverlayOpacity: defaults?.double(forKey: "widget_quote_overlay_opacity") ?? 0.92
+        )
     }
 
     static func toggleTask(id: String) {
@@ -82,17 +126,27 @@ enum LevelUpWidgetStore {
         save(tasks: tasks)
     }
 
+    @discardableResult
+    static func toggleHabit(id: String) -> Bool {
+        var habits = readHabits()
+        guard let index = habits.firstIndex(where: { $0.id == id }) else { return false }
+        habits[index].completed.toggle()
+        let isCompleted = habits[index].completed
+        save(habits: habits)
+        return isCompleted
+    }
+
     private static func readTasks() -> [LevelUpTask] {
         let tasksJson = defaults?.string(forKey: "widget_tasks_json") ?? "[]"
         let decoded = try? JSONDecoder().decode([LevelUpTask].self, from: Data(tasksJson.utf8))
         let tasks = decoded ?? []
-        if tasks.isEmpty {
-            return [
-                LevelUpTask(id: "sample-run-intervals", title: "Run intervals", subtitle: "2 km progression", category: "Health", completed: false),
-                LevelUpTask(id: "sample-pass-exam", title: "Pass Exam", subtitle: "2 km progression", category: "Health", completed: false)
-            ]
-        }
         return Array(tasks.prefix(2))
+    }
+
+    private static func readHabits() -> [LevelUpHabit] {
+        let habitsJson = defaults?.string(forKey: "widget_habits_json") ?? "[]"
+        let decoded = try? JSONDecoder().decode([LevelUpHabit].self, from: Data(habitsJson.utf8))
+        return decoded ?? []
     }
 
     private static func save(tasks: [LevelUpTask]) {
@@ -107,6 +161,14 @@ enum LevelUpWidgetStore {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
+    private static func save(habits: [LevelUpHabit]) {
+        let encoded = (try? JSONEncoder().encode(habits)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        defaults?.set(encoded, forKey: "widget_habits_json")
+        defaults?.set(Date().ISO8601Format(), forKey: "widget_last_updated")
+        defaults?.synchronize()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
     private static func quoteForToday() -> String {
         let day = Calendar.current.ordinality(of: .day, in: .era, for: Date()) ?? 0
         return quotes[abs(day) % quotes.count]
@@ -114,8 +176,8 @@ enum LevelUpWidgetStore {
 }
 
 struct ToggleTaskIntent: AppIntent {
-    static var title: LocalizedStringResource = "Toggle LevelUp Task"
-    static var description = IntentDescription("Marks a LevelUp task complete or incomplete directly from the widget.")
+    static var title: LocalizedStringResource = "Toggle level up. Task"
+    static var description = IntentDescription("Marks a level up. task complete or incomplete directly from the widget.")
 
     @Parameter(title: "Task ID") var taskId: String
 
@@ -124,6 +186,23 @@ struct ToggleTaskIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         LevelUpWidgetStore.toggleTask(id: taskId)
+        return .result()
+    }
+}
+
+struct ToggleHabitIntent: AppIntent {
+    static var title: LocalizedStringResource = "Toggle level up. Habit"
+    static var description = IntentDescription("Marks a level up. habit complete or incomplete directly from the widget.")
+
+    @Parameter(title: "Habit ID") var habitId: String
+
+    init() { habitId = "" }
+    init(habitId: String) { self.habitId = habitId }
+
+    func perform() async throws -> some IntentResult {
+        if LevelUpWidgetStore.toggleHabit(id: habitId) {
+            AudioServicesPlaySystemSound(1520)
+        }
         return .result()
     }
 }
@@ -145,7 +224,16 @@ extension LevelUpEntry {
         tasks: [
             LevelUpTask(id: "sample-run-intervals", title: "Run intervals", subtitle: "2 km progression", category: "Health", completed: false),
             LevelUpTask(id: "sample-pass-exam", title: "Pass Exam", subtitle: "2 km progression", category: "Health", completed: false)
-        ]
+        ],
+        habits: [
+            LevelUpHabit(id: "sample-water", title: "Water", iconName: "drop", completed: false),
+            LevelUpHabit(id: "sample-run", title: "Run", iconName: "figure.run", completed: true),
+            LevelUpHabit(id: "sample-read", title: "Read", iconName: "text.book.closed", completed: false),
+            LevelUpHabit(id: "sample-mind", title: "Mindful", iconName: "brain.head.profile", completed: false)
+        ],
+        quoteBackgroundHex: 0x000000,
+        quoteTextHex: 0xFFFFFF,
+        quoteOverlayOpacity: 0.92
     )
 }
 
@@ -164,21 +252,23 @@ struct QuoteGlassWidgetView: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            LinearGradient(
-                colors: [WidgetPalette.quoteStart, WidgetPalette.quoteEnd],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .overlay(.ultraThinMaterial.opacity(0.18))
+            Color(hex: entry.quoteBackgroundHex)
+                .opacity(entry.quoteOverlayOpacity)
+                .overlay(.ultraThinMaterial.opacity(0.10))
+
+            Text("“")
+                .font(.system(size: 72, weight: .bold))
+                .foregroundStyle(Color(hex: entry.quoteTextHex).opacity(0.18))
+                .offset(x: 12, y: -50)
 
             HighlightedQuoteText(quote: entry.quoteOfTheDay)
                 .font(.system(size: 23, weight: .regular, design: .rounded))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color(hex: entry.quoteTextHex))
                 .lineSpacing(6)
                 .minimumScaleFactor(0.72)
                 .padding(16)
         }
-        .containerBackground(WidgetPalette.quoteStart, for: .widget)
+        .containerBackground(Color(hex: entry.quoteBackgroundHex), for: .widget)
     }
 }
 
@@ -215,11 +305,7 @@ struct TodayTasksWidgetView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            LinearGradient(
-                colors: [WidgetPalette.darkStart, WidgetPalette.darkEnd],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            Color.black
             .overlay(.thinMaterial.opacity(0.10))
 
             VStack(alignment: .leading, spacing: 6) {
@@ -230,8 +316,16 @@ struct TodayTasksWidgetView: View {
                     .lineLimit(1)
 
                 VStack(spacing: 7) {
-                    ForEach(Array(entry.tasks.prefix(2))) { task in
-                        WidgetTaskCard(task: task)
+                    if entry.tasks.isEmpty {
+                        Text("No tasks for today")
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.82))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 18)
+                    } else {
+                        ForEach(Array(entry.tasks.prefix(2))) { task in
+                            WidgetTaskCard(task: task)
+                        }
                     }
                 }
             }
@@ -239,7 +333,93 @@ struct TodayTasksWidgetView: View {
             .padding(.top, 12)
             .padding(.bottom, 10)
         }
-        .containerBackground(WidgetPalette.darkStart, for: .widget)
+        .containerBackground(Color.black, for: .widget)
+    }
+}
+
+private extension Color {
+    init(hex: Int) {
+        let red = Double((hex >> 16) & 0xff) / 255
+        let green = Double((hex >> 8) & 0xff) / 255
+        let blue = Double(hex & 0xff) / 255
+        self.init(red: red, green: green, blue: blue)
+    }
+}
+
+struct HabitIconsWidgetView: View {
+    let entry: LevelUpEntry
+    let maxHabitCount: Int
+    let columns: [GridItem]
+    let isLight: Bool
+
+    var body: some View {
+        ZStack {
+            backgroundColor
+                .overlay(.thinMaterial.opacity(isLight ? 0.04 : 0.08))
+
+            if entry.habits.isEmpty {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 34, weight: .semibold))
+                    .foregroundStyle(iconColor.opacity(0.72))
+            } else {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(Array(entry.habits.prefix(maxHabitCount))) { habit in
+                        Button(intent: ToggleHabitIntent(habitId: habit.id)) {
+                            habitIcon(habit)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(habit.title)
+                        .accessibilityValue(habit.completed ? "Done" : "Open")
+                    }
+                }
+                .padding(maxHabitCount > 4 ? 18 : 16)
+            }
+        }
+        .containerBackground(backgroundColor, for: .widget)
+    }
+
+    private var backgroundColor: Color {
+        isLight ? Color(hex: 0xF2EEE8) : .black
+    }
+
+    private var iconColor: Color {
+        isLight ? Color(hex: 0x11100E) : .white
+    }
+
+    private var completedBackgroundColor: Color {
+        isLight ? Color(hex: 0x11100E) : .white
+    }
+
+    private var completedIconColor: Color {
+        isLight ? Color(hex: 0xF2EEE8) : .black
+    }
+
+    private func habitIcon(_ habit: LevelUpHabit) -> some View {
+        let size: CGFloat = maxHabitCount > 4 ? 40 : 48
+        let ringSize = size + 8
+        return ZStack {
+            Circle()
+                .stroke(iconColor.opacity(0.18), lineWidth: 3)
+                .frame(width: ringSize, height: ringSize)
+
+            Circle()
+                .trim(from: 0, to: habit.completed ? 1 : 0)
+                .stroke(
+                    isLight ? Color(hex: 0x46782E) : .white,
+                    style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .frame(width: ringSize, height: ringSize)
+
+            Image(systemName: habit.iconName)
+                .font(.system(size: maxHabitCount > 4 ? 19 : 23, weight: .semibold))
+                .foregroundStyle(habit.completed ? completedIconColor : iconColor)
+                .frame(width: size, height: size)
+                .background(habit.completed ? completedBackgroundColor : iconColor.opacity(isLight ? 0.10 : 0.16), in: Circle())
+                .overlay(Circle().stroke(iconColor.opacity(habit.completed ? 0.70 : 0.30), lineWidth: 1))
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .frame(width: ringSize, height: ringSize)
     }
 }
 
@@ -307,7 +487,7 @@ struct DailyQuoteWidget: Widget {
             QuoteGlassWidgetView(entry: entry)
         }
         .configurationDisplayName("Daily Quote")
-        .description("A quiet daily quote from LevelUp.")
+        .description("A quiet daily quote from level up.")
         .supportedFamilies([.systemSmall])
         .contentMarginsDisabled()
     }
@@ -322,6 +502,82 @@ struct TodayTasksWidget: Widget {
         }
         .configurationDisplayName("Today's Tasks")
         .description("Complete visible daily tasks directly from your Home Screen.")
+        .supportedFamilies([.systemMedium])
+        .contentMarginsDisabled()
+    }
+}
+
+struct HabitIconsSmallWidget: Widget {
+    let kind = "LevelUpHabitIconsSmallWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: LevelUpProvider()) { entry in
+            HabitIconsWidgetView(
+                entry: entry,
+                maxHabitCount: 4,
+                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2),
+                isLight: false
+            )
+        }
+        .configurationDisplayName("level up. Habits")
+        .description("Complete your habit icons directly from your Home Screen.")
+        .supportedFamilies([.systemSmall])
+        .contentMarginsDisabled()
+    }
+}
+
+struct HabitIconsMediumWidget: Widget {
+    let kind = "LevelUpHabitIconsMediumWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: LevelUpProvider()) { entry in
+            HabitIconsWidgetView(
+                entry: entry,
+                maxHabitCount: 10,
+                columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5),
+                isLight: false
+            )
+        }
+        .configurationDisplayName("level up. Habit Grid")
+        .description("Complete up to ten habit icons from your Home Screen.")
+        .supportedFamilies([.systemMedium])
+        .contentMarginsDisabled()
+    }
+}
+
+struct HabitIconsSmallLightWidget: Widget {
+    let kind = "LevelUpHabitIconsSmallLightWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: LevelUpProvider()) { entry in
+            HabitIconsWidgetView(
+                entry: entry,
+                maxHabitCount: 4,
+                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2),
+                isLight: true
+            )
+        }
+        .configurationDisplayName("level up. Habits Light")
+        .description("Complete your habit icons directly from your Home Screen.")
+        .supportedFamilies([.systemSmall])
+        .contentMarginsDisabled()
+    }
+}
+
+struct HabitIconsMediumLightWidget: Widget {
+    let kind = "LevelUpHabitIconsMediumLightWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: LevelUpProvider()) { entry in
+            HabitIconsWidgetView(
+                entry: entry,
+                maxHabitCount: 10,
+                columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5),
+                isLight: true
+            )
+        }
+        .configurationDisplayName("level up. Habit Grid Light")
+        .description("Complete up to ten habit icons from your Home Screen.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -415,6 +671,10 @@ struct LevelUpWidgets: WidgetBundle {
     var body: some Widget {
         DailyQuoteWidget()
         TodayTasksWidget()
+        HabitIconsSmallWidget()
+        HabitIconsMediumWidget()
+        HabitIconsSmallLightWidget()
+        HabitIconsMediumLightWidget()
         if #available(iOS 16.2, *) {
             FocusSessionLiveActivityWidget()
         }

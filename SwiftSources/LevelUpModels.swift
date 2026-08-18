@@ -7,6 +7,7 @@ struct UserProfile: Codable, Equatable {
     var streakDays: Int
     var onboardingCompleted: Bool
     var areaVisions: [String: String]
+    var areaIcons: [String: String]? = nil
     var futureImagePath: String
     var lastStreakCompletedDay: Date?
 
@@ -25,6 +26,7 @@ struct UserProfile: Codable, Equatable {
 enum AuthProvider: String, Codable {
     case guest
     case google
+    case apple
 }
 
 struct AuthSession: Codable, Equatable {
@@ -34,6 +36,7 @@ struct AuthSession: Codable, Equatable {
     var displayName: String
     var photoUrl: String
     var lastSyncedAt: Date?
+    var providerUserId: String? = nil
 
     var isGuest: Bool { provider == .guest }
     var isSignedIn: Bool { provider != .guest }
@@ -45,7 +48,8 @@ struct AuthSession: Codable, Equatable {
             email: "",
             displayName: "Guest",
             photoUrl: "",
-            lastSyncedAt: nil
+            lastSyncedAt: nil,
+            providerUserId: nil
         )
     }
 }
@@ -70,9 +74,9 @@ struct DailyTaskHistory: Codable, Equatable, Identifiable {
     var plannedCount: Int
     var completedCount: Int
 
-    var isComplete: Bool { plannedCount > 0 && completedCount >= plannedCount }
+    var isComplete: Bool { plannedCount == 0 || completedCount >= plannedCount }
     var hasAnyProgress: Bool { completedCount > 0 }
-    var progress: Double { plannedCount == 0 ? 0 : Double(completedCount) / Double(plannedCount) }
+    var progress: Double { plannedCount == 0 ? 1 : Double(completedCount) / Double(plannedCount) }
 }
 
 struct ReminderSettings: Codable, Equatable {
@@ -106,6 +110,7 @@ struct Goal: Codable, Equatable, Identifiable {
     var startedAt: Date?
     var completedAt: Date?
     var paused: Bool
+    var tintHex: Int? = nil
 
     var status: GoalStatus {
         if completed { return .completed }
@@ -128,6 +133,19 @@ struct DailyTask: Codable, Equatable, Identifiable {
     var repeatTotal: Int
     var repeatWeekdays: [Int]
     var completedAt: Date?
+    var tintHex: Int? = nil
+    var sortIndex: Int? = nil
+    var endTime: Date? = nil
+}
+
+struct MorningHabit: Codable, Equatable, Identifiable {
+    var id: String
+    var title: String
+    var iconName: String
+    var completedDayKeys: [String] = []
+    var timeMinutesAfterMidnight: Int? = nil
+    var tintHex: Int? = nil
+    var sortIndex: Int? = nil
 }
 
 func dayKey(_ date: Date) -> String {

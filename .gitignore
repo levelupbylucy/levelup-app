@@ -5,6 +5,7 @@
 .xcode-derived/
 DerivedData/
 build/
+.build/
 *.xcarchive/
 *.ipa
 *.dSYM/

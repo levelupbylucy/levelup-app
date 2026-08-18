@@ -8,6 +8,13 @@ struct WidgetTaskPayload: Codable {
     var completed: Bool
 }
 
+struct WidgetHabitPayload: Codable {
+    var id: String
+    var title: String
+    var iconName: String
+    var completed: Bool
+}
+
 final class WidgetDataService {
     private let defaults: UserDefaults?
     private let encoder = JSONEncoder()
@@ -31,7 +38,8 @@ final class WidgetDataService {
         currentGoalTask: String,
         currentGoalTargetDate: String,
         quoteOfTheDay: String,
-        todayTasks: [DailyTask]
+        todayTasks: [DailyTask],
+        habits: [MorningHabit]
     ) {
         defaults?.set(todayCompletedTasks, forKey: "todayCompletedTasks")
         defaults?.set(todayTotalTasks, forKey: "todayTotalTasks")
@@ -50,6 +58,9 @@ final class WidgetDataService {
         defaults?.set(todayCompletedTasks, forKey: "widget_completed_tasks")
         defaults?.set(todayTotalTasks, forKey: "widget_total_tasks")
         defaults?.set(quoteOfTheDay, forKey: "widget_quote")
+        defaults?.set(0x000000, forKey: "widget_quote_background_hex")
+        defaults?.set(0xFFFFFF, forKey: "widget_quote_text_hex")
+        defaults?.set(0.92, forKey: "widget_quote_overlay_opacity")
         defaults?.set(Date().iso8601String, forKey: "widget_last_updated")
 
         let taskPayloads = todayTasks.prefix(3).map {
@@ -64,6 +75,19 @@ final class WidgetDataService {
         if let data = try? encoder.encode(taskPayloads),
            let raw = String(data: data, encoding: .utf8) {
             defaults?.set(raw, forKey: "widget_tasks_json")
+        }
+
+        let habitPayloads = habits.prefix(10).map {
+            WidgetHabitPayload(
+                id: $0.id,
+                title: $0.title,
+                iconName: $0.iconName,
+                completed: $0.completedDayKeys.contains(dayKey(Date()))
+            )
+        }
+        if let data = try? encoder.encode(habitPayloads),
+           let raw = String(data: data, encoding: .utf8) {
+            defaults?.set(raw, forKey: "widget_habits_json")
         }
 
         defaults?.synchronize()
@@ -81,6 +105,15 @@ final class WidgetDataService {
         }
         return Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.completed) })
     }
+
+    func readHabitStates() -> [String: Bool] {
+        guard let raw = defaults?.string(forKey: "widget_habits_json"),
+              let data = raw.data(using: .utf8),
+              let habits = try? decoder.decode([WidgetHabitPayload].self, from: data) else {
+            return [:]
+        }
+        return Dictionary(uniqueKeysWithValues: habits.map { ($0.id, $0.completed) })
+    }
 }
 
 #if canImport(WidgetKit)
@@ -92,4 +125,3 @@ private extension Date {
         ISO8601DateFormatter().string(from: self)
     }
 }
-

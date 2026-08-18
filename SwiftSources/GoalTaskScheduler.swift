@@ -128,6 +128,7 @@ struct GoalTaskScheduler {
         while cursor <= end && tasks.count < limit {
             let weekday = calendar.component(.weekday, from: cursor).levelUpWeekday
             if weekdays.contains(weekday) {
+                let plannedFor = dateByApplyingMilestoneTime(from: milestone.dueDate, to: cursor)
                 tasks.append(
                     DailyTask(
                         id: "task_\(goal.id)_\(milestone.id)_\(dayKey(cursor))",
@@ -136,7 +137,7 @@ struct GoalTaskScheduler {
                         category: goal.category,
                         completed: false,
                         goalId: goal.id,
-                        plannedFor: cursor,
+                        plannedFor: plannedFor,
                         dueDate: milestone.dueDate,
                         repeatGroupId: groupId,
                         repeatIndex: tasks.count + 1,
@@ -178,6 +179,17 @@ struct GoalTaskScheduler {
         return "Your next visible proof toward \(goalTitle)"
     }
 
+    private func dateByApplyingMilestoneTime(from timeSource: Date?, to day: Date) -> Date {
+        guard let timeSource else { return day }
+        let calendar = Calendar.current
+        let time = calendar.dateComponents([.hour, .minute], from: timeSource)
+        guard (time.hour ?? 0) != 0 || (time.minute ?? 0) != 0 else { return day }
+        var dayComponents = calendar.dateComponents([.year, .month, .day], from: day)
+        dayComponents.hour = time.hour
+        dayComponents.minute = time.minute
+        return calendar.date(from: dayComponents) ?? day
+    }
+
     private func weekdayLabel(_ days: [Int]) -> String {
         let labels = [1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun"]
         return days.sorted().compactMap { labels[$0] }.joined(separator: ", ")
@@ -195,4 +207,3 @@ private extension Int {
         self == 1 ? 7 : self - 1
     }
 }
-

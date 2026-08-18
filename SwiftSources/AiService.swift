@@ -81,7 +81,7 @@ final class AiService {
         if title.contains("book") || title.contains("knih") {
             return bookPlan(request)
         }
-        if title.contains("run") || title.contains("běh") || title.contains("behat") || title.contains("10k") || title.contains("10 km") {
+        if title.contains("run") || title.contains("jog") || title.contains("running") || title.contains("10k") || title.contains("10 km") {
             return runningPlan(request)
         }
         return habitPlan(request)
@@ -133,4 +133,3 @@ final class AiService {
         Array([1, 3, 5, 2, 4, 6, 7].prefix(max(1, min(7, count))))
     }
 }
-

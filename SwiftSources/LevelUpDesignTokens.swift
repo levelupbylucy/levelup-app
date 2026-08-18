@@ -3,6 +3,11 @@ import SwiftUI
 enum LevelUpColor {
     static let darkTextModeKey = "level_up_dark_text_mode_enabled"
 
+    // APP-WIDE COLORS
+    // Onboarding and most app screens read their colors from this palette.
+    // Edit these values when you want to change the global look of the app.
+    // If you need a one-off onboarding color, prefer changing the local
+    // `onboardingCard` / `cardHeader` styling in LevelUpRootView.swift.
     static let background = Color(hex: 0xF2EEE8)
     static let ink = Color(hex: 0x11100E)
     static let muted = Color(hex: 0x66615C)
@@ -16,7 +21,8 @@ enum LevelUpColor {
     static let destructive = Color(hex: 0xE7302A)
 
     static var glassText: Color {
-        UserDefaults.standard.bool(forKey: darkTextModeKey) ? ink : .white
+        let defaultDarkFont = UserDefaults.standard.object(forKey: darkTextModeKey) as? Bool ?? true
+        return defaultDarkFont ? ink : .white
     }
 }
 
