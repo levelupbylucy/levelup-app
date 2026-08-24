@@ -4,9 +4,25 @@ import SwiftUI
 private let levelUpMorningRoutineTintUserSetKey = "level_up_morning_routine_tint_user_set"
 private let levelUpEveningRoutineTintUserSetKey = "level_up_evening_routine_tint_user_set"
 private let levelUpCustomRoutineTintUserSetKey = "level_up_custom_routine_tint_user_set"
+private let levelUpAnalyticsActiveDaysKey = "level_up_analytics_active_days"
+private let levelUpAnalyticsLastActiveDayKey = "level_up_analytics_last_active_day"
+private let levelUpAnalyticsActiveDayStreakKey = "level_up_analytics_active_day_streak"
+private let levelUpSignedInAppOpenCountKeyPrefix = "level_up_signed_in_app_open_count_"
+private let levelUpCommunityFeedbackShownKeyPrefix = "level_up_community_feedback_shown_"
 
 @MainActor
 final class LevelUpAppState: ObservableObject {
+    private enum AccountDataLoadResult: Equatable {
+        case loaded
+        case missing
+        case failed
+    }
+
+    @Published var hasFinishedInitialLoad = false
+    @Published var accountDataRestoreBlocked = false
+    @Published var signedInAccountCanStartOnboarding = false
+    @Published var didRecentlySignOut = false
+    @Published var didRecentlyDeleteAccount = false
     @Published var authSession: AuthSession?
     @Published var user: UserProfile = .empty
     @Published var goals: [Goal] = []
@@ -30,6 +46,10 @@ final class LevelUpAppState: ObservableObject {
     @Published var customRoutineTintHex: Int?
     @Published var reminderSettings = ReminderSettings()
     @Published var selectedTab: MainTab = .home
+    @Published private(set) var signedInAppOpenCount = 0
+    @Published var shouldShowCommunityFeedbackPrompt = false
+    @Published private(set) var lucyVideos: [LucyVideo] = FirebaseVideoService.defaultVideos
+    @Published private(set) var quoteOfTheDay: String = QuoteCatalog.quote()
 
     private let storage: LevelUpStorage
     private let authService: AuthService
@@ -38,12 +58,14 @@ final class LevelUpAppState: ObservableObject {
     private let widgetDataService: WidgetDataService
     private let aiService: AiService
     private let videoService: FirebaseVideoService
+    private let quoteService: FirebaseQuoteService
     private let taskScheduler: GoalTaskScheduler
     private var queuedCloudSave: Task<Void, Never>?
     private var appStorageObserver: NSObjectProtocol?
     private var appStorageCloudSaveDebounce: Task<Void, Never>?
     private var lastObservedCloudSyncedAppStorage: [String: CloudUserDefaultValue] = [:]
     private var isApplyingCloudAppData = false
+    private var isRestoringAccountData = false
 
     init(
         storage: LevelUpStorage = LevelUpStorage(),
@@ -53,6 +75,7 @@ final class LevelUpAppState: ObservableObject {
         widgetDataService: WidgetDataService = WidgetDataService(),
         aiService: AiService = AiService(),
         videoService: FirebaseVideoService = FirebaseVideoService(),
+        quoteService: FirebaseQuoteService = FirebaseQuoteService(),
         taskScheduler: GoalTaskScheduler = GoalTaskScheduler()
     ) {
         self.storage = storage
@@ -62,13 +85,27 @@ final class LevelUpAppState: ObservableObject {
         self.widgetDataService = widgetDataService
         self.aiService = aiService
         self.videoService = videoService
+        self.quoteService = quoteService
         self.taskScheduler = taskScheduler
+        self.authService.configureFirebaseIfNeeded()
+        self.authSession = self.authService.currentSession()
     }
 
     func load() async {
+        hasFinishedInitialLoad = false
+        isRestoringAccountData = true
+        accountDataRestoreBlocked = false
+        signedInAccountCanStartOnboarding = false
+        defer {
+            isRestoringAccountData = false
+            hasFinishedInitialLoad = true
+        }
+
         startObservingCloudSyncedAppStorage()
         authService.configureFirebaseIfNeeded()
-        authSession = authService.currentSession() ?? storage.loadAuthSession()
+        let firebaseSession = authService.currentSession()
+        let cachedSession = storage.loadAuthSession()
+        authSession = firebaseSession ?? (cachedSession?.isGuest == true ? cachedSession : nil)
         user = storage.loadUser()
         goals = storage.loadGoals()
         tasks = storage.loadTasks()
@@ -86,6 +123,8 @@ final class LevelUpAppState: ObservableObject {
         eveningRoutineTimeMinutes = storage.loadEveningRoutineTimeMinutes()
         customRoutineTitle = storage.loadCustomRoutineTitle()
         customRoutineTimeMinutes = storage.loadCustomRoutineTimeMinutes()
+        await loadLucyVideos()
+        await loadQuoteOfTheDay()
         morningRoutineTintHex = storage.loadMorningRoutineTintHex()
         eveningRoutineTintHex = storage.loadEveningRoutineTintHex()
         customRoutineTintHex = storage.loadCustomRoutineTintHex()
@@ -101,7 +140,10 @@ final class LevelUpAppState: ObservableObject {
             } catch {
                 print("LevelUp Firestore user document prepare failed on launch for user \(session.userId): \(error)")
             }
-            let loadedRemoteData = await loadRemoteAccountData(for: session, cloudUserId: existingCloudUserId)
+            let loadResult = await loadRemoteAccountData(for: session, cloudUserId: existingCloudUserId)
+            accountDataRestoreBlocked = shouldBlockOnboarding(for: session, loadResult: loadResult)
+            signedInAccountCanStartOnboarding = canCreateNewCloudProfile(for: session, loadResult: loadResult)
+            let loadedRemoteData = loadResult == .loaded
             let filledProfileName = fillProfileNameFromAccountIfNeeded(session)
             if filledProfileName {
                 persistSignedInSnapshot()
@@ -120,10 +162,20 @@ final class LevelUpAppState: ObservableObject {
         await evaluateLucyNotifications()
         syncWidgetData()
         applyDebugLaunchArguments()
+        LevelUpAnalytics.configureUser(authSession)
+        trackSignedInAppOpenForCommunityFeedbackIfNeeded()
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.appOpened, analyticsSnapshot())
+        trackDailyActiveUserIfNeeded()
     }
 
     func signInWithGoogle() async throws {
+        didRecentlySignOut = false
+        didRecentlyDeleteAccount = false
+        accountDataRestoreBlocked = false
+        signedInAccountCanStartOnboarding = false
         let session = try await authService.signInWithGoogle()
+        isRestoringAccountData = true
+        defer { isRestoringAccountData = false }
         authSession = session
         storage.saveAuthSession(session)
         let existingCloudUserId = await resolveExistingCloudUserId(for: session, context: "Google")
@@ -136,7 +188,10 @@ final class LevelUpAppState: ObservableObject {
         } catch {
             print("LevelUp Firestore user document prepare failed for Google user \(session.userId): \(error)")
         }
-        let loadedRemoteData = await loadRemoteAccountData(for: session, cloudUserId: existingCloudUserId)
+        let loadResult = await loadRemoteAccountData(for: session, cloudUserId: existingCloudUserId)
+        accountDataRestoreBlocked = shouldBlockOnboarding(for: session, loadResult: loadResult)
+        signedInAccountCanStartOnboarding = canCreateNewCloudProfile(for: session, loadResult: loadResult)
+        let loadedRemoteData = loadResult == .loaded
         let filledProfileName = fillProfileNameFromAccountIfNeeded(session)
         if filledProfileName {
             persistSignedInSnapshot()
@@ -144,14 +199,25 @@ final class LevelUpAppState: ObservableObject {
         if loadedRemoteData, existingCloudUserId != nil, existingCloudUserId != session.userId {
             persistSignedInSnapshot()
         }
-        if loadedRemoteData == false, hasMeaningfulAccountData {
+        if canCreateNewCloudProfile(for: session, loadResult: loadResult), hasMeaningfulAccountData {
             persistSignedInSnapshot()
         }
         syncWidgetData()
+        LevelUpAnalytics.configureUser(session)
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.authCompleted, analyticsSnapshot([
+            "provider": session.provider.rawValue,
+            "is_new_user": session.isNewUser ?? false
+        ]))
     }
 
     func signInWithApple() async throws {
+        didRecentlySignOut = false
+        didRecentlyDeleteAccount = false
+        accountDataRestoreBlocked = false
+        signedInAccountCanStartOnboarding = false
         let session = try await authService.signInWithApple()
+        isRestoringAccountData = true
+        defer { isRestoringAccountData = false }
         authSession = session
         storage.saveAuthSession(session)
         let existingCloudUserId = await resolveExistingCloudUserId(for: session, context: "Apple")
@@ -164,7 +230,10 @@ final class LevelUpAppState: ObservableObject {
         } catch {
             print("LevelUp Firestore user document prepare failed for Apple user \(session.userId): \(error)")
         }
-        let loadedRemoteData = await loadRemoteAccountData(for: session, cloudUserId: existingCloudUserId)
+        let loadResult = await loadRemoteAccountData(for: session, cloudUserId: existingCloudUserId)
+        accountDataRestoreBlocked = shouldBlockOnboarding(for: session, loadResult: loadResult)
+        signedInAccountCanStartOnboarding = canCreateNewCloudProfile(for: session, loadResult: loadResult)
+        let loadedRemoteData = loadResult == .loaded
         let filledProfileName = fillProfileNameFromAccountIfNeeded(session)
         if filledProfileName {
             persistSignedInSnapshot()
@@ -172,13 +241,19 @@ final class LevelUpAppState: ObservableObject {
         if loadedRemoteData, existingCloudUserId != nil, existingCloudUserId != session.userId {
             persistSignedInSnapshot()
         }
-        if loadedRemoteData == false, hasMeaningfulAccountData {
+        if canCreateNewCloudProfile(for: session, loadResult: loadResult), hasMeaningfulAccountData {
             persistSignedInSnapshot()
         }
         syncWidgetData()
+        LevelUpAnalytics.configureUser(session)
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.authCompleted, analyticsSnapshot([
+            "provider": session.provider.rawValue,
+            "is_new_user": session.isNewUser ?? false
+        ]))
     }
 
     func signOut() {
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.accountSignedOut, analyticsSnapshot())
         appStorageCloudSaveDebounce?.cancel()
         let snapshot = currentCloudAppData
         let signedInUserId = authSession?.isSignedIn == true ? authSession?.userId : nil
@@ -197,7 +272,17 @@ final class LevelUpAppState: ObservableObject {
                 print("LevelUp auth sign-out failed: \(error)")
             }
             clearLocalSignedOutState()
+            UserDefaults.standard.set(true, forKey: "level_up_onboarding_intro_video_seen")
+            didRecentlySignOut = true
         }
+    }
+
+    func dismissSignOutMessage() {
+        didRecentlySignOut = false
+    }
+
+    func dismissAccountDeletedMessage() {
+        didRecentlyDeleteAccount = false
     }
 
     func saveCurrentAccountSnapshot() {
@@ -205,14 +290,50 @@ final class LevelUpAppState: ObservableObject {
         persistSignedInSnapshot()
     }
 
+    func saveCurrentAccountSnapshotAndFlush() async {
+        appStorageCloudSaveDebounce?.cancel()
+        await persistSignedInSnapshotImmediately(context: "background")
+    }
+
     func resetLocalAccount() async {
-        try? authService.signOut()
-        await clearLocalAccountData()
+        appStorageCloudSaveDebounce?.cancel()
+        guard let session = authSession, session.isSignedIn else {
+            await clearLocalAccountData()
+            return
+        }
+
+        await notificationService.cancelLevelUpNotifications()
+        storage.clearAll()
+        storage.saveAuthSession(session)
+        clearInMemoryAppData()
+        var resetUser = UserProfile.empty
+        resetUser.name = session.displayName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .first
+            .map(String.init) ?? ""
+        resetUser.onboardingCompleted = true
+        user = resetUser
+        storage.saveUser(resetUser)
+        authSession = session
+        accountDataRestoreBlocked = false
+        signedInAccountCanStartOnboarding = true
+        UserDefaults.standard.set(true, forKey: "level_up_onboarding_intro_video_seen")
+
+        let resetSnapshot = currentCloudAppData
+        do {
+            try await firestoreDataService.saveAppData(userId: session.userId, data: resetSnapshot)
+            try await firestoreDataService.prepareUserDocument(userId: session.userId, session: session)
+        } catch {
+            print("LevelUp Firestore reset save failed for user \(session.userId): \(error)")
+        }
+        syncWidgetData()
     }
 
     func deleteAccount() async throws {
         let session = authSession
         if session?.isSignedIn == true, let userId = session?.userId {
+            try await authService.prepareForAccountDeletion(provider: session?.provider)
             try? await firestoreDataService.deleteUserDocument(userId: userId)
             try await authService.deleteCurrentAccount()
         } else {
@@ -220,6 +341,10 @@ final class LevelUpAppState: ObservableObject {
         }
 
         await clearLocalAccountData()
+        didRecentlySignOut = false
+        didRecentlyDeleteAccount = true
+        LevelUpAnalytics.configureUser(nil)
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.accountDeleted)
     }
 
     private func clearLocalAccountData() async {
@@ -231,6 +356,14 @@ final class LevelUpAppState: ObservableObject {
     private func clearLocalSignedOutState() {
         storage.clearAll()
         authSession = nil
+        accountDataRestoreBlocked = false
+        signedInAccountCanStartOnboarding = false
+        clearInMemoryAppData()
+        selectedTab = .home
+        syncWidgetData()
+    }
+
+    private func clearInMemoryAppData() {
         user = .empty
         goals = []
         tasks = []
@@ -252,8 +385,6 @@ final class LevelUpAppState: ObservableObject {
         eveningRoutineTintHex = nil
         customRoutineTintHex = nil
         reminderSettings = ReminderSettings()
-        selectedTab = .home
-        syncWidgetData()
     }
 
     func syncFromWidgetIfNeeded() async {
@@ -263,8 +394,10 @@ final class LevelUpAppState: ObservableObject {
     }
 
     func saveUser(_ updatedUser: UserProfile) {
+        let previousUser = user
         user = updatedUser
         storage.saveUser(updatedUser)
+        logUserProfileAnalytics(previous: previousUser, updated: updatedUser)
         if let userId = authSession?.userId, authSession?.isSignedIn == true {
             Task {
                 do {
@@ -278,6 +411,22 @@ final class LevelUpAppState: ObservableObject {
         syncWidgetData()
     }
 
+    func saveUserAndFlush(_ updatedUser: UserProfile) async {
+        let previousUser = user
+        user = updatedUser
+        storage.saveUser(updatedUser)
+        logUserProfileAnalytics(previous: previousUser, updated: updatedUser)
+        if let userId = authSession?.userId, authSession?.isSignedIn == true {
+            do {
+                try await firestoreDataService.saveUserProfile(userId: userId, user: updatedUser)
+            } catch {
+                print("LevelUp Firestore profile save failed for user \(userId): \(error)")
+            }
+        }
+        await persistSignedInSnapshotImmediately(context: "profile-save")
+        syncWidgetData()
+    }
+
     func toggleTask(_ task: DailyTask) async {
         guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return }
         let wasAllComplete = todaysTasksHaveAllCompleted
@@ -285,6 +434,15 @@ final class LevelUpAppState: ObservableObject {
         updated.completed.toggle()
         updated.completedAt = updated.completed ? Date() : nil
         tasks[index] = updated
+        LevelUpAnalytics.log(
+            updated.completed ? LevelUpAnalyticsEvent.taskCompleted : LevelUpAnalyticsEvent.taskUncompleted,
+            analyticsSnapshot([
+                "completed": updated.completed,
+                "has_goal": updated.goalId != nil,
+                "category": updated.category,
+                "planned_for_today": Calendar.current.isDate(updated.plannedFor ?? Date(), inSameDayAs: Date())
+            ])
+        )
         if let goalId = updated.goalId {
             updateGoalProgressFromTasks(goalId: goalId)
             storage.saveGoals(goals)
@@ -303,6 +461,10 @@ final class LevelUpAppState: ObservableObject {
     func deleteTask(_ task: DailyTask) async {
         guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return }
         let removed = tasks.remove(at: index)
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.taskDeleted, analyticsSnapshot([
+            "has_goal": removed.goalId != nil,
+            "category": removed.category
+        ]))
         storage.saveTasks(tasks)
         updateTaskHistory(for: removed.plannedFor ?? Date())
 
@@ -319,6 +481,12 @@ final class LevelUpAppState: ObservableObject {
     func updateTask(_ updatedTask: DailyTask) async {
         guard let index = tasks.firstIndex(where: { $0.id == updatedTask.id }) else { return }
         let previous = tasks[index]
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.taskUpdated, analyticsSnapshot([
+            "has_goal": updatedTask.goalId != nil,
+            "category_changed": previous.category != updatedTask.category,
+            "date_changed": previous.plannedFor != updatedTask.plannedFor,
+            "repeat_changed": previous.repeatWeekdays != updatedTask.repeatWeekdays
+        ]))
         var normalizedUpdatedTask = updatedTask
         if hasSpecificTaskTime(normalizedUpdatedTask.plannedFor) {
             normalizedUpdatedTask.sortIndex = nil
@@ -480,13 +648,17 @@ final class LevelUpAppState: ObservableObject {
             sortIndex: morningHabits.count
         )
         morningHabits.append(habit)
+        logHabitCreated(source: "morning", habit: habit)
         storage.saveMorningHabits(morningHabits)
         persistSignedInSnapshot()
         syncWidgetData()
     }
 
     func toggleMorningHabit(_ habit: MorningHabit, on date: Date) {
+        let wasRoutineCompleted = isRoutineCompleted(habits: morningHabits, on: date)
         toggleHabit(habit, on: date, in: &morningHabits)
+        logHabitToggled(source: "morning", habit: habit, date: date, habits: morningHabits)
+        logRoutineCompletedIfNeeded(source: "morning", wasCompleted: wasRoutineCompleted, habits: morningHabits, date: date)
         storage.saveMorningHabits(morningHabits)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -494,6 +666,7 @@ final class LevelUpAppState: ObservableObject {
 
     func updateMorningHabit(_ habit: MorningHabit, title: String, iconName: String, timeMinutesAfterMidnight: Int? = nil) {
         updateHabit(habit, title: title, iconName: iconName, timeMinutesAfterMidnight: timeMinutesAfterMidnight, in: &morningHabits)
+        logHabitUpdated(source: "morning", hasTime: timeMinutesAfterMidnight != nil)
         storage.saveMorningHabits(morningHabits)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -501,12 +674,14 @@ final class LevelUpAppState: ObservableObject {
 
     func deleteMorningHabit(_ habit: MorningHabit) {
         morningHabits.removeAll { $0.id == habit.id }
+        logHabitDeleted(source: "morning")
         storage.saveMorningHabits(morningHabits)
         persistSignedInSnapshot()
         syncWidgetData()
     }
 
     func showMorningRoutine(title: String? = nil, timeMinutesAfterMidnight: Int? = nil) {
+        let wasVisible = isMorningRoutineVisible
         if let title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty == false {
@@ -519,6 +694,14 @@ final class LevelUpAppState: ObservableObject {
             storage.saveMorningRoutineTimeMinutes(timeMinutesAfterMidnight)
         }
         isMorningRoutineVisible = true
+        if wasVisible == false {
+            LevelUpAnalytics.log(LevelUpAnalyticsEvent.routineCreated, analyticsSnapshot([
+                "routine": "morning",
+                "has_custom_title": title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                "has_time": timeMinutesAfterMidnight != nil
+            ]))
+        }
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.routineShown, analyticsSnapshot(["routine": "morning"]))
         storage.saveMorningRoutineVisible(true)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -526,6 +709,7 @@ final class LevelUpAppState: ObservableObject {
 
     func hideMorningRoutine() {
         isMorningRoutineVisible = false
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.routineHidden, analyticsSnapshot(["routine": "morning"]))
         storage.saveMorningRoutineVisible(false)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -551,13 +735,17 @@ final class LevelUpAppState: ObservableObject {
             sortIndex: eveningHabits.count
         )
         eveningHabits.append(habit)
+        logHabitCreated(source: "evening", habit: habit)
         storage.saveEveningHabits(eveningHabits)
         persistSignedInSnapshot()
         syncWidgetData()
     }
 
     func toggleEveningHabit(_ habit: MorningHabit, on date: Date) {
+        let wasRoutineCompleted = isRoutineCompleted(habits: eveningHabits, on: date)
         toggleHabit(habit, on: date, in: &eveningHabits)
+        logHabitToggled(source: "evening", habit: habit, date: date, habits: eveningHabits)
+        logRoutineCompletedIfNeeded(source: "evening", wasCompleted: wasRoutineCompleted, habits: eveningHabits, date: date)
         storage.saveEveningHabits(eveningHabits)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -565,6 +753,7 @@ final class LevelUpAppState: ObservableObject {
 
     func updateEveningHabit(_ habit: MorningHabit, title: String, iconName: String, timeMinutesAfterMidnight: Int? = nil) {
         updateHabit(habit, title: title, iconName: iconName, timeMinutesAfterMidnight: timeMinutesAfterMidnight, in: &eveningHabits)
+        logHabitUpdated(source: "evening", hasTime: timeMinutesAfterMidnight != nil)
         storage.saveEveningHabits(eveningHabits)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -572,12 +761,14 @@ final class LevelUpAppState: ObservableObject {
 
     func deleteEveningHabit(_ habit: MorningHabit) {
         eveningHabits.removeAll { $0.id == habit.id }
+        logHabitDeleted(source: "evening")
         storage.saveEveningHabits(eveningHabits)
         persistSignedInSnapshot()
         syncWidgetData()
     }
 
     func showEveningRoutine(title: String? = nil, timeMinutesAfterMidnight: Int? = nil) {
+        let wasVisible = isEveningRoutineVisible
         if let title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty == false {
@@ -590,6 +781,14 @@ final class LevelUpAppState: ObservableObject {
             storage.saveEveningRoutineTimeMinutes(timeMinutesAfterMidnight)
         }
         isEveningRoutineVisible = true
+        if wasVisible == false {
+            LevelUpAnalytics.log(LevelUpAnalyticsEvent.routineCreated, analyticsSnapshot([
+                "routine": "evening",
+                "has_custom_title": title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                "has_time": timeMinutesAfterMidnight != nil
+            ]))
+        }
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.routineShown, analyticsSnapshot(["routine": "evening"]))
         storage.saveEveningRoutineVisible(true)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -597,6 +796,7 @@ final class LevelUpAppState: ObservableObject {
 
     func hideEveningRoutine() {
         isEveningRoutineVisible = false
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.routineHidden, analyticsSnapshot(["routine": "evening"]))
         storage.saveEveningRoutineVisible(false)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -622,13 +822,17 @@ final class LevelUpAppState: ObservableObject {
             sortIndex: customRoutineHabits.count
         )
         customRoutineHabits.append(habit)
+        logHabitCreated(source: "custom", habit: habit)
         storage.saveCustomRoutineHabits(customRoutineHabits)
         persistSignedInSnapshot()
         syncWidgetData()
     }
 
     func toggleCustomHabit(_ habit: MorningHabit, on date: Date) {
+        let wasRoutineCompleted = isRoutineCompleted(habits: customRoutineHabits, on: date)
         toggleHabit(habit, on: date, in: &customRoutineHabits)
+        logHabitToggled(source: "custom", habit: habit, date: date, habits: customRoutineHabits)
+        logRoutineCompletedIfNeeded(source: "custom", wasCompleted: wasRoutineCompleted, habits: customRoutineHabits, date: date)
         storage.saveCustomRoutineHabits(customRoutineHabits)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -636,6 +840,7 @@ final class LevelUpAppState: ObservableObject {
 
     func updateCustomHabit(_ habit: MorningHabit, title: String, iconName: String, timeMinutesAfterMidnight: Int? = nil) {
         updateHabit(habit, title: title, iconName: iconName, timeMinutesAfterMidnight: timeMinutesAfterMidnight, in: &customRoutineHabits)
+        logHabitUpdated(source: "custom", hasTime: timeMinutesAfterMidnight != nil)
         storage.saveCustomRoutineHabits(customRoutineHabits)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -643,6 +848,7 @@ final class LevelUpAppState: ObservableObject {
 
     func deleteCustomHabit(_ habit: MorningHabit) {
         customRoutineHabits.removeAll { $0.id == habit.id }
+        logHabitDeleted(source: "custom")
         storage.saveCustomRoutineHabits(customRoutineHabits)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -660,6 +866,7 @@ final class LevelUpAppState: ObservableObject {
             sortIndex: standaloneHabits.count
         )
         standaloneHabits.append(habit)
+        logHabitCreated(source: "standalone", habit: habit)
         storage.saveStandaloneHabits(standaloneHabits)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -667,6 +874,7 @@ final class LevelUpAppState: ObservableObject {
 
     func toggleStandaloneHabit(_ habit: MorningHabit, on date: Date) {
         toggleHabit(habit, on: date, in: &standaloneHabits)
+        logHabitToggled(source: "standalone", habit: habit, date: date, habits: standaloneHabits)
         storage.saveStandaloneHabits(standaloneHabits)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -674,6 +882,7 @@ final class LevelUpAppState: ObservableObject {
 
     func updateStandaloneHabit(_ habit: MorningHabit, title: String, iconName: String, timeMinutesAfterMidnight: Int? = nil) {
         updateHabit(habit, title: title, iconName: iconName, timeMinutesAfterMidnight: timeMinutesAfterMidnight, in: &standaloneHabits)
+        logHabitUpdated(source: "standalone", hasTime: timeMinutesAfterMidnight != nil)
         storage.saveStandaloneHabits(standaloneHabits)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -734,18 +943,21 @@ final class LevelUpAppState: ObservableObject {
             storage.saveStandaloneHabits(standaloneHabits)
         }
 
+        logHabitUpdated(source: targetSourceId, hasTime: updated.timeMinutesAfterMidnight != nil)
         persistSignedInSnapshot()
         syncWidgetData()
     }
 
     func deleteStandaloneHabit(_ habit: MorningHabit) {
         standaloneHabits.removeAll { $0.id == habit.id }
+        logHabitDeleted(source: "standalone")
         storage.saveStandaloneHabits(standaloneHabits)
         persistSignedInSnapshot()
         syncWidgetData()
     }
 
     func showCustomRoutine(title: String? = nil, timeMinutesAfterMidnight: Int? = nil) {
+        let wasVisible = isCustomRoutineVisible
         if let title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty == false {
@@ -758,6 +970,14 @@ final class LevelUpAppState: ObservableObject {
             storage.saveCustomRoutineTimeMinutes(timeMinutesAfterMidnight)
         }
         isCustomRoutineVisible = true
+        if wasVisible == false {
+            LevelUpAnalytics.log(LevelUpAnalyticsEvent.routineCreated, analyticsSnapshot([
+                "routine": "custom",
+                "has_custom_title": title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                "has_time": timeMinutesAfterMidnight != nil
+            ]))
+        }
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.routineShown, analyticsSnapshot(["routine": "custom"]))
         storage.saveCustomRoutineVisible(true)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -765,6 +985,7 @@ final class LevelUpAppState: ObservableObject {
 
     func hideCustomRoutine() {
         isCustomRoutineVisible = false
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.routineHidden, analyticsSnapshot(["routine": "custom"]))
         storage.saveCustomRoutineVisible(false)
         persistSignedInSnapshot()
         syncWidgetData()
@@ -903,6 +1124,13 @@ final class LevelUpAppState: ObservableObject {
 
     func addGoal(_ goal: Goal, generateTasks: Bool = false) async {
         goals = [goal] + goals.filter { $0.id != goal.id }
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.goalCreated, analyticsSnapshot([
+            "category": goal.category,
+            "has_detail": goal.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+            "has_vision": goal.vision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+            "milestone_count": goal.milestones.count,
+            "generated_tasks": generateTasks
+        ]))
         if generateTasks {
             let existingIds = Set(tasks.map(\.id))
             let generated = taskScheduler
@@ -935,6 +1163,12 @@ final class LevelUpAppState: ObservableObject {
 
         let incomingIds = Set(normalizedTasks.map(\.id))
         tasks = normalizedTasks + tasks.filter { incomingIds.contains($0.id) == false }
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.taskCreated, analyticsSnapshot([
+            "task_count": normalizedTasks.count,
+            "goal_linked_count": normalizedTasks.filter { $0.goalId != nil }.count,
+            "scheduled_count": normalizedTasks.filter { $0.plannedFor != nil }.count,
+            "repeating_count": normalizedTasks.filter { $0.repeatWeekdays.isEmpty == false }.count
+        ]))
         storage.saveTasks(tasks)
 
         let calendar = Calendar.current
@@ -952,8 +1186,38 @@ final class LevelUpAppState: ObservableObject {
         syncWidgetData()
     }
 
+    func ensureDefaultTaskForNewAccount() async {
+        guard tasks.isEmpty else { return }
+        let today = Calendar.current.startOfDay(for: Date())
+        await addTasks([
+            DailyTask(
+                id: "default_my_task_\(UUID().uuidString)",
+                title: "My task",
+                subtitle: "",
+                category: "Personal",
+                completed: false,
+                goalId: nil,
+                plannedFor: today,
+                dueDate: today,
+                repeatGroupId: nil,
+                repeatIndex: 1,
+                repeatTotal: 1,
+                repeatWeekdays: [],
+                completedAt: nil
+            )
+        ])
+    }
+
     func updateGoal(_ goal: Goal, regenerateMissingTasks: Bool = false) async {
+        let previousGoal = goals.first { $0.id == goal.id }
         goals = goals.map { $0.id == goal.id ? goal : $0 }
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.goalUpdated, analyticsSnapshot([
+            "category": goal.category,
+            "regenerate_missing_tasks": regenerateMissingTasks,
+            "milestone_count": goal.milestones.count,
+            "category_changed": previousGoal?.category != goal.category,
+            "timeline_changed": previousGoal?.timeline != goal.timeline
+        ]))
         if regenerateMissingTasks {
             let calendar = Calendar.current
             let today = calendar.startOfDay(for: Date())
@@ -986,8 +1250,14 @@ final class LevelUpAppState: ObservableObject {
     }
 
     func deleteGoal(_ goalId: String) async {
+        let deletedGoal = goals.first { $0.id == goalId }
+        let deletedGoalTaskCount = tasks.filter { $0.goalId == goalId }.count
         goals = goals.filter { $0.id != goalId }
         tasks = tasks.filter { $0.goalId != goalId }
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.goalDeleted, analyticsSnapshot([
+            "category": deletedGoal?.category ?? "unknown",
+            "task_count": deletedGoalTaskCount
+        ]))
         storage.saveGoals(goals)
         storage.saveTasks(tasks)
         updateTaskHistory(for: Date())
@@ -1056,6 +1326,7 @@ final class LevelUpAppState: ObservableObject {
 
     func completeGoal(_ goalId: String) async {
         let completionDate = Date()
+        let completedGoal = goals.first { $0.id == goalId }
         let affectedTaskDates = tasks
             .filter { $0.goalId == goalId }
             .compactMap { $0.plannedFor ?? $0.dueDate }
@@ -1082,6 +1353,10 @@ final class LevelUpAppState: ObservableObject {
         }
         storage.saveGoals(goals)
         storage.saveTasks(tasks)
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.goalCompleted, analyticsSnapshot([
+            "category": completedGoal?.category ?? "unknown",
+            "task_count": affectedTaskDates.count
+        ]))
         affectedTaskDates.forEach(updateTaskHistory)
         await evaluateLucyNotifications()
         syncWidgetData()
@@ -1098,10 +1373,281 @@ final class LevelUpAppState: ObservableObject {
     }
 
     func saveReminderSettings(_ settings: ReminderSettings) async {
+        let previousSettings = reminderSettings
         reminderSettings = settings
         storage.saveReminderSettings(settings)
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.reminderSettingsUpdated, analyticsSnapshot([
+            "morning_enabled": settings.morningEnabled,
+            "evening_enabled": settings.eveningEnabled,
+            "lucy_messages_enabled": settings.lucyMessagesEnabled,
+            "changed_morning": previousSettings.morningEnabled != settings.morningEnabled || previousSettings.morningMinutesAfterMidnight != settings.morningMinutesAfterMidnight,
+            "changed_evening": previousSettings.eveningEnabled != settings.eveningEnabled || previousSettings.eveningMinutesAfterMidnight != settings.eveningMinutesAfterMidnight
+        ]))
         await evaluateLucyNotifications()
         persistSignedInSnapshot()
+    }
+
+    private func analyticsSnapshot(_ extra: [String: Any] = [:]) -> [String: Any] {
+        let activeDayCount = UserDefaults.standard.stringArray(forKey: levelUpAnalyticsActiveDaysKey)?.count ?? 0
+        var parameters: [String: Any] = [
+            "is_signed_in": authSession?.isSignedIn == true,
+            "auth_provider": authSession?.provider.rawValue ?? "none",
+            "onboarding_completed": user.onboardingCompleted,
+            "goal_count": goals.count,
+            "active_goal_count": goals.filter { !$0.completed && !$0.paused }.count,
+            "completed_goal_count": goals.filter(\.completed).count,
+            "task_count": tasks.count,
+            "today_task_count": todaysTasks.count,
+            "today_completed_task_count": todaysTasks.filter(\.completed).count,
+            "habit_count": morningHabits.count + eveningHabits.count + customRoutineHabits.count + standaloneHabits.count,
+            "morning_habit_count": morningHabits.count,
+            "evening_habit_count": eveningHabits.count,
+            "custom_habit_count": customRoutineHabits.count,
+            "standalone_habit_count": standaloneHabits.count,
+            "signed_in_app_open_count": signedInAppOpenCount,
+            "active_day_count": activeDayCount,
+            "active_day_streak": UserDefaults.standard.integer(forKey: levelUpAnalyticsActiveDayStreakKey)
+        ]
+        extra.forEach { parameters[$0.key] = $0.value }
+        return parameters
+    }
+
+    private func trackSignedInAppOpenForCommunityFeedbackIfNeeded() {
+        guard let session = authSession, session.isSignedIn else {
+            signedInAppOpenCount = 0
+            shouldShowCommunityFeedbackPrompt = false
+            return
+        }
+
+        let defaults = UserDefaults.standard
+        let countKey = userScopedKey(prefix: levelUpSignedInAppOpenCountKeyPrefix, userId: session.userId)
+        let shownKey = userScopedKey(prefix: levelUpCommunityFeedbackShownKeyPrefix, userId: session.userId)
+        let nextCount = defaults.integer(forKey: countKey) + 1
+        defaults.set(nextCount, forKey: countKey)
+        signedInAppOpenCount = nextCount
+        LevelUpAnalytics.setUserProperty(String(nextCount), forName: "signed_in_app_open_count")
+
+        guard nextCount == 3, defaults.bool(forKey: shownKey) == false else { return }
+        defaults.set(true, forKey: shownKey)
+        shouldShowCommunityFeedbackPrompt = true
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.communityFeedbackViewed, analyticsSnapshot([
+            "trigger": "third_signed_in_app_open"
+        ]))
+    }
+
+    func recordCommunityFeedbackRating(_ rating: Int, appStoreURLAvailable: Bool, usesNativeReviewPrompt: Bool = false) {
+        LevelUpAnalytics.setUserProperty(String(rating), forName: "last_community_rating")
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.communityRatingSelected, analyticsSnapshot([
+            "rating": min(max(rating, 1), 5),
+            "app_store_url_available": appStoreURLAvailable,
+            "uses_native_review_prompt": usesNativeReviewPrompt,
+            "trigger": "third_signed_in_app_open"
+        ]))
+        if usesNativeReviewPrompt {
+            LevelUpAnalytics.log(LevelUpAnalyticsEvent.communityNativeReviewRequested, analyticsSnapshot([
+                "rating": min(max(rating, 1), 5),
+                "trigger": "third_signed_in_app_open"
+            ]))
+        }
+        if rating >= 4 && usesNativeReviewPrompt == false && appStoreURLAvailable == false {
+            LevelUpAnalytics.log(LevelUpAnalyticsEvent.communityAppStoreOpenUnavailable, analyticsSnapshot([
+                "rating": min(max(rating, 1), 5),
+                "reason": "missing_app_store_listing"
+            ]))
+        }
+    }
+
+    func submitCommunityFeedback(rating: Int, message: String) async -> Bool {
+        let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let session = authSession, session.isSignedIn, trimmedMessage.isEmpty == false else {
+            LevelUpAnalytics.log(LevelUpAnalyticsEvent.communityFeedbackSubmitFailed, analyticsSnapshot([
+                "rating": min(max(rating, 1), 5),
+                "reason": trimmedMessage.isEmpty ? "empty_message" : "missing_signed_in_session"
+            ]))
+            return false
+        }
+
+        do {
+            try await firestoreDataService.saveCommunityFeedback(
+                userId: session.userId,
+                session: session,
+                rating: rating,
+                message: trimmedMessage,
+                appOpenCount: signedInAppOpenCount
+            )
+            LevelUpAnalytics.log(LevelUpAnalyticsEvent.communityFeedbackSubmitted, analyticsSnapshot([
+                "rating": min(max(rating, 1), 5),
+                "message_length": trimmedMessage.count,
+                "source": "community_rating_prompt"
+            ]))
+            return true
+        } catch {
+            print("LevelUp community feedback save failed for user \(session.userId): \(error)")
+            LevelUpAnalytics.log(LevelUpAnalyticsEvent.communityFeedbackSubmitFailed, analyticsSnapshot([
+                "rating": min(max(rating, 1), 5),
+                "message_length": trimmedMessage.count,
+                "reason": "firestore_save_failed"
+            ]))
+            return false
+        }
+    }
+
+    func dismissCommunityFeedbackPrompt(source: String) {
+        guard shouldShowCommunityFeedbackPrompt else { return }
+        shouldShowCommunityFeedbackPrompt = false
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.communityFeedbackDismissed, analyticsSnapshot([
+            "source": source,
+            "trigger": "third_signed_in_app_open"
+        ]))
+    }
+
+    private func userScopedKey(prefix: String, userId: String) -> String {
+        prefix + userId
+            .filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+            .prefix(80)
+    }
+
+    private func trackDailyActiveUserIfNeeded() {
+        let defaults = UserDefaults.standard
+        let todayKey = dayKey(Date())
+        let lastActiveDay = defaults.string(forKey: levelUpAnalyticsLastActiveDayKey)
+        var activeDays = Set(defaults.stringArray(forKey: levelUpAnalyticsActiveDaysKey) ?? [])
+
+        let didAlreadyTrackToday = activeDays.contains(todayKey)
+        if didAlreadyTrackToday == false {
+            activeDays.insert(todayKey)
+            defaults.set(Array(activeDays).sorted(), forKey: levelUpAnalyticsActiveDaysKey)
+        }
+
+        let streak = updatedActiveDayStreak(lastActiveDay: lastActiveDay, todayKey: todayKey, didAlreadyTrackToday: didAlreadyTrackToday)
+        defaults.set(todayKey, forKey: levelUpAnalyticsLastActiveDayKey)
+        defaults.set(streak, forKey: levelUpAnalyticsActiveDayStreakKey)
+
+        LevelUpAnalytics.setUserProperty(String(activeDays.count), forName: "active_day_count")
+        LevelUpAnalytics.setUserProperty(String(streak), forName: "active_day_streak")
+        LevelUpAnalytics.setUserProperty(todayKey, forName: "last_active_day")
+
+        guard didAlreadyTrackToday == false else { return }
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.dailyActiveUser, analyticsSnapshot([
+            "active_day_count": activeDays.count,
+            "active_day_streak": streak,
+            "active_day": todayKey
+        ]))
+    }
+
+    private func updatedActiveDayStreak(lastActiveDay: String?, todayKey: String, didAlreadyTrackToday: Bool) -> Int {
+        let defaults = UserDefaults.standard
+        let currentStreak = max(0, defaults.integer(forKey: levelUpAnalyticsActiveDayStreakKey))
+        guard didAlreadyTrackToday == false else { return max(1, currentStreak) }
+        guard let lastActiveDay,
+              let lastDate = Date.fromDayKey(lastActiveDay),
+              let today = Date.fromDayKey(todayKey) else {
+            return 1
+        }
+
+        if Calendar.current.isDateInYesterday(lastDate) {
+            return max(1, currentStreak + 1)
+        }
+        if Calendar.current.isDate(lastDate, inSameDayAs: today) {
+            return max(1, currentStreak)
+        }
+        return 1
+    }
+
+    private func logUserProfileAnalytics(previous: UserProfile, updated: UserProfile) {
+        if previous.onboardingCompleted == false && updated.onboardingCompleted {
+            LevelUpAnalytics.log(LevelUpAnalyticsEvent.onboardingCompleted, analyticsSnapshot([
+                "identity_count": updated.identities.count,
+                "life_area_count": updated.areaVisions.count,
+                "has_vision": updated.vision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ]))
+        }
+
+        let previousVision = previous.vision.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updatedVision = updated.vision.trimmingCharacters(in: .whitespacesAndNewlines)
+        let previousAreaVisionCount = previous.areaVisions.values.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }.count
+        let updatedAreaVisionCount = updated.areaVisions.values.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }.count
+        if previousVision != updatedVision || previousAreaVisionCount != updatedAreaVisionCount {
+            if previousVision.isEmpty && updatedVision.isEmpty == false {
+                LevelUpAnalytics.log(LevelUpAnalyticsEvent.identityCreated, analyticsSnapshot([
+                    "source": "profile",
+                    "identity_length_bucket": lengthBucket(updatedVision.count)
+                ]))
+                LevelUpAnalytics.log(LevelUpAnalyticsEvent.visionCreated, analyticsSnapshot([
+                    "source": "profile",
+                    "has_future_vision": true,
+                    "life_area_vision_count": updatedAreaVisionCount,
+                    "identity_length_bucket": lengthBucket(updatedVision.count)
+                ]))
+            } else if previousAreaVisionCount == 0 && updatedAreaVisionCount > 0 {
+                LevelUpAnalytics.log(LevelUpAnalyticsEvent.visionCreated, analyticsSnapshot([
+                    "source": "life_areas",
+                    "has_future_vision": updatedVision.isEmpty == false,
+                    "life_area_vision_count": updatedAreaVisionCount
+                ]))
+            }
+            LevelUpAnalytics.log(LevelUpAnalyticsEvent.visionSaved, analyticsSnapshot([
+                "has_future_vision": updatedVision.isEmpty == false,
+                "life_area_vision_count": updatedAreaVisionCount,
+                "identity_count": updated.identities.count
+            ]))
+        }
+    }
+
+    private func logHabitCreated(source: String, habit: MorningHabit) {
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.habitCreated, analyticsSnapshot([
+            "source": source,
+            "has_time": habit.timeMinutesAfterMidnight != nil
+        ]))
+    }
+
+    private func logHabitToggled(source: String, habit: MorningHabit, date: Date, habits: [MorningHabit]) {
+        let key = dayKey(date)
+        let updatedHabit = habits.first { $0.id == habit.id } ?? habit
+        guard updatedHabit.completedDayKeys.contains(key) else { return }
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.habitCompleted, analyticsSnapshot([
+            "source": source,
+            "completed": true,
+            "day_key": key,
+            "has_time": updatedHabit.timeMinutesAfterMidnight != nil
+        ]))
+    }
+
+    private func logHabitUpdated(source: String, hasTime: Bool) {
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.habitUpdated, analyticsSnapshot([
+            "source": source,
+            "has_time": hasTime
+        ]))
+    }
+
+    private func logHabitDeleted(source: String) {
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.habitDeleted, analyticsSnapshot([
+            "source": source
+        ]))
+    }
+
+    private func logRoutineCompletedIfNeeded(source: String, wasCompleted: Bool, habits: [MorningHabit], date: Date) {
+        guard wasCompleted == false, isRoutineCompleted(habits: habits, on: date) else { return }
+        LevelUpAnalytics.log(LevelUpAnalyticsEvent.routineCompleted, analyticsSnapshot([
+            "routine": source,
+            "habit_count": habits.count,
+            "day_key": dayKey(date)
+        ]))
+    }
+
+    private func isRoutineCompleted(habits: [MorningHabit], on date: Date) -> Bool {
+        guard habits.isEmpty == false else { return false }
+        let key = dayKey(date)
+        return habits.allSatisfy { $0.completedDayKeys.contains(key) }
+    }
+
+    private func lengthBucket(_ count: Int) -> String {
+        switch count {
+        case 0: return "empty"
+        case 1...40: return "short"
+        case 41...120: return "medium"
+        default: return "long"
+        }
     }
 
     var activeGoals: [Goal] {
@@ -1128,20 +1674,27 @@ final class LevelUpAppState: ObservableObject {
         !todaysTasks.isEmpty && todaysCompletedCount >= todaysTasks.count
     }
 
-    var quoteOfTheDay: String {
-        QuoteCatalog.quote()
-    }
-
-    var lucyVideos: [LucyVideo] {
-        FirebaseVideoService.defaultVideos
-    }
-
     func videoURL(for video: LucyVideo) async -> URL? {
         try? await videoService.downloadURL(for: video.storagePath)
     }
 
     func thumbnailURL(for video: LucyVideo) async -> URL? {
         try? await videoService.downloadURL(for: video.thumbnailPath)
+    }
+
+    private func loadLucyVideos() async {
+        guard let videos = try? await videoService.latestVideos(limit: 6), videos.isEmpty == false else {
+            lucyVideos = FirebaseVideoService.defaultVideos
+            return
+        }
+
+        lucyVideos = videos
+    }
+
+    private func loadQuoteOfTheDay() async {
+        let quote = await quoteService.quoteOfTheDay()
+        guard quote.isEmpty == false else { return }
+        quoteOfTheDay = quote
     }
 
     private func applyDebugLaunchArguments() {
@@ -1539,36 +2092,82 @@ final class LevelUpAppState: ObservableObject {
         }
     }
 
-    @discardableResult
-    private func loadRemoteAccountData(for session: AuthSession, cloudUserId: String? = nil) async -> Bool {
+    private func shouldBlockOnboarding(for session: AuthSession, loadResult: AccountDataLoadResult) -> Bool {
         guard session.isSignedIn else { return false }
-        let remoteUserId = cloudUserId ?? session.userId
+        if loadResult == .failed { return true }
+        guard loadResult == .missing else { return false }
+        if session.provider == .apple {
+            return canCreateNewCloudProfile(for: session, loadResult: loadResult) == false
+        }
+        guard session.isNewUser == false else { return false }
+        return hasMeaningfulAccountData == false
+    }
+
+    private func canCreateNewCloudProfile(for session: AuthSession, loadResult: AccountDataLoadResult) -> Bool {
+        guard loadResult == .missing,
+              session.isNewUser == true else {
+            return false
+        }
+        if session.provider == .apple {
+            return session.receivedProviderNameOnSignIn == true
+        }
+        return true
+    }
+
+    @discardableResult
+    private func loadRemoteAccountData(for session: AuthSession, cloudUserId: String? = nil) async -> AccountDataLoadResult {
+        guard session.isSignedIn else { return .missing }
+        let candidateUserIds = [cloudUserId, session.userId]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.isEmpty == false }
+            .reduce(into: [String]()) { result, userId in
+                if result.contains(userId) == false {
+                    result.append(userId)
+                }
+            }
+        var sawLoadFailure = false
+
+        for remoteUserId in candidateUserIds {
+            let result = await loadRemoteAccountDataCandidate(remoteUserId, session: session)
+            switch result {
+            case .loaded:
+                return .loaded
+            case .failed:
+                sawLoadFailure = true
+            case .missing:
+                continue
+            }
+        }
+
+        if applyLocalAccountBackupIfAvailable(for: session) {
+            persistSignedInSnapshot()
+            return .loaded
+        }
+
+        return sawLoadFailure ? .failed : .missing
+    }
+
+    private func loadRemoteAccountDataCandidate(_ remoteUserId: String, session: AuthSession) async -> AccountDataLoadResult {
         do {
             guard let cloudData = try await firestoreDataService.loadAppData(userId: remoteUserId) else {
-                if applyLocalAccountBackupIfAvailable(for: session) {
-                    persistSignedInSnapshot()
-                    return true
-                }
-                return false
+                levelUpCloudLog("LevelUp Firestore restore candidate \(remoteUserId) is missing app data")
+                return .missing
             }
             guard isMeaningfulCloudData(cloudData) else {
-                if applyLocalAccountBackupIfAvailable(for: session) {
-                    persistSignedInSnapshot()
-                    return true
-                }
-                return false
+                levelUpCloudLog("LevelUp Firestore restore candidate \(remoteUserId) has no meaningful app data")
+                return .missing
             }
             applyCloudAppData(cloudData)
             cacheCloudAppDataLocally()
             storage.saveAccountCloudBackup(userId: session.userId, data: cloudData)
-            return true
-        } catch {
-            print("LevelUp Firestore load failed for user \(remoteUserId): \(error)")
-            if applyLocalAccountBackupIfAvailable(for: session) {
-                persistSignedInSnapshot()
-                return true
+            if remoteUserId != session.userId {
+                storage.saveAccountCloudBackup(userId: remoteUserId, data: cloudData)
             }
-            return false
+            levelUpCloudLog("LevelUp Firestore restored app data from user \(remoteUserId) for signed-in user \(session.userId)")
+            return .loaded
+        } catch {
+            levelUpCloudLog("LevelUp Firestore load failed for user \(remoteUserId): \(error)")
+            return .failed
         }
     }
 
@@ -1672,6 +2271,8 @@ final class LevelUpAppState: ObservableObject {
 
     private func scheduleAppStorageCloudSave() {
         guard authSession?.isSignedIn == true,
+              hasFinishedInitialLoad,
+              isRestoringAccountData == false,
               isApplyingCloudAppData == false else {
             return
         }
@@ -1741,11 +2342,23 @@ final class LevelUpAppState: ObservableObject {
     }
 
     private func persistSignedInSnapshot() {
-        guard let session = authSession, session.isSignedIn else { return }
+        guard let session = authSession,
+              session.isSignedIn,
+              hasFinishedInitialLoad,
+              isRestoringAccountData == false else { return }
         let snapshot = currentCloudAppData
         let userId = session.userId
         storage.saveAccountCloudBackup(userId: userId, data: snapshot)
         queueCloudSnapshotSave(userId: userId, data: snapshot, context: "autosave")
+    }
+
+    private func persistSignedInSnapshotImmediately(context: String) async {
+        guard let session = authSession, session.isSignedIn else { return }
+        let snapshot = currentCloudAppData
+        let userId = session.userId
+        storage.saveAccountCloudBackup(userId: userId, data: snapshot)
+        await flushQueuedCloudSave()
+        await saveCloudSnapshot(userId: userId, data: snapshot, context: context)
     }
 
     private func queueCloudSnapshotSave(userId: String, data: CloudAppData, context: String) {

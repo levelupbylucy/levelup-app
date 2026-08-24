@@ -36,6 +36,7 @@ enum AuthServiceError: Error, LocalizedError {
     case missingFirebaseUser
     case noCurrentUser
     case missingAppleIdentityToken
+    case missingAppleAuthorizationCode
 
     var errorDescription: String? {
         switch self {
@@ -53,6 +54,8 @@ enum AuthServiceError: Error, LocalizedError {
             return "No signed-in user was found."
         case .missingAppleIdentityToken:
             return "Apple sign-in did not return an identity token."
+        case .missingAppleAuthorizationCode:
+            return "Apple did not return an authorization code for account deletion."
         }
     }
 }
@@ -62,6 +65,7 @@ final class AuthService {
     static let shared = AuthService()
     #if canImport(AuthenticationServices) && canImport(FirebaseAuth) && canImport(CryptoKit) && canImport(UIKit)
     private var appleSignInCoordinator: AppleSignInCoordinator?
+    private var appleAccountDeletionCoordinator: AppleAccountDeletionCoordinator?
     #endif
 
     private init() {}
@@ -103,7 +107,7 @@ final class AuthService {
             accessToken: result.user.accessToken.tokenString
         )
         let authResult = try await Auth.auth().signIn(with: credential)
-        return session(from: authResult.user)
+        return session(from: authResult.user, isNewUser: authResult.additionalUserInfo?.isNewUser)
         #else
         throw AuthServiceError.googleUnavailable
         #endif
@@ -144,6 +148,32 @@ final class AuthService {
         #endif
     }
 
+    func prepareForAccountDeletion(provider: AuthProvider?) async throws {
+        #if canImport(AuthenticationServices) && canImport(FirebaseAuth) && canImport(CryptoKit) && canImport(UIKit)
+        guard provider == .apple || Auth.auth().currentUser?.providerData.contains(where: { $0.providerID == "apple.com" }) == true else {
+            return
+        }
+
+        configureFirebaseIfNeeded()
+        guard let user = Auth.auth().currentUser else {
+            throw AuthServiceError.noCurrentUser
+        }
+
+        let authorization = try await requestAppleAccountDeletionAuthorization()
+        let credential = OAuthProvider.credential(
+            providerID: .apple,
+            idToken: authorization.identityToken,
+            rawNonce: authorization.rawNonce
+        )
+        try await user.reauthenticate(with: credential)
+        try await Auth.auth().revokeToken(withAuthorizationCode: authorization.authorizationCode)
+        #else
+        if provider == .apple {
+            throw AuthServiceError.appleUnavailable
+        }
+        #endif
+    }
+
     func deleteCurrentAccount() async throws {
         #if canImport(FirebaseAuth)
         guard let user = Auth.auth().currentUser else {
@@ -160,7 +190,7 @@ final class AuthService {
     }
 
     #if canImport(FirebaseAuth)
-    private func session(from user: User) -> AuthSession {
+    private func session(from user: User, isNewUser: Bool? = false) -> AuthSession {
         let providerIds = Set(user.providerData.map(\.providerID))
         let provider: AuthProvider = providerIds.contains("apple.com") ? .apple : .google
         let providerUserId = user.providerData.first { providerData in
@@ -172,24 +202,108 @@ final class AuthService {
             userId: user.uid,
             provider: provider,
             email: user.email ?? "",
-            displayName: firstName(from: user.displayName ?? ""),
+            displayName: levelUpAuthFirstName(from: user.displayName ?? "", email: user.email ?? ""),
             photoUrl: user.photoURL?.absoluteString ?? "",
             lastSyncedAt: nil,
-            providerUserId: providerUserId
+            providerUserId: providerUserId,
+            isNewUser: isNewUser,
+            receivedProviderNameOnSignIn: nil
         )
     }
     #endif
 
-    private func firstName(from displayName: String) -> String {
-        displayName
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0.isWhitespace })
-            .first
-            .map(String.init) ?? ""
-    }
 }
 
 #if canImport(AuthenticationServices) && canImport(FirebaseAuth) && canImport(CryptoKit) && canImport(UIKit)
+private extension AuthService {
+    func requestAppleAccountDeletionAuthorization() async throws -> AppleAccountDeletionAuthorization {
+        let nonce = randomNonceString()
+        let request = ASAuthorizationAppleIDProvider().createRequest()
+        request.requestedScopes = []
+        request.nonce = sha256(nonce)
+
+        return try await withCheckedThrowingContinuation { continuation in
+            let controller = ASAuthorizationController(authorizationRequests: [request])
+            let coordinator = AppleAccountDeletionCoordinator(rawNonce: nonce) { [weak self] result in
+                self?.appleAccountDeletionCoordinator = nil
+                continuation.resume(with: result)
+            }
+            appleAccountDeletionCoordinator = coordinator
+            controller.delegate = coordinator
+            controller.presentationContextProvider = coordinator
+            controller.performRequests()
+        }
+    }
+}
+#endif
+
+private func levelUpAuthFirstName(from displayName: String, email: String = "") -> String {
+    if let firstName = displayName
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .split(whereSeparator: { $0.isWhitespace })
+        .first
+        .map(String.init),
+       firstName.isEmpty == false {
+        return firstName
+    }
+
+    let localPart = email
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .split(separator: "@")
+        .first?
+        .split(whereSeparator: { ".-_+".contains($0) })
+        .first
+        .map(String.init) ?? ""
+    guard localPart.isEmpty == false else { return "" }
+    return localPart.prefix(1).uppercased() + localPart.dropFirst()
+}
+
+#if canImport(AuthenticationServices) && canImport(FirebaseAuth) && canImport(CryptoKit) && canImport(UIKit)
+private struct AppleAccountDeletionAuthorization {
+    var identityToken: String
+    var authorizationCode: String
+    var rawNonce: String
+}
+
+private final class AppleAccountDeletionCoordinator: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
+    private let rawNonce: String
+    private let completion: (Result<AppleAccountDeletionAuthorization, Error>) -> Void
+
+    init(rawNonce: String, completion: @escaping (Result<AppleAccountDeletionAuthorization, Error>) -> Void) {
+        self.rawNonce = rawNonce
+        self.completion = completion
+    }
+
+    func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+        guard let appleCredential = authorization.credential as? ASAuthorizationAppleIDCredential,
+              let tokenData = appleCredential.identityToken,
+              let tokenString = String(data: tokenData, encoding: .utf8) else {
+            completion(.failure(AuthServiceError.missingAppleIdentityToken))
+            return
+        }
+
+        guard let authCodeData = appleCredential.authorizationCode,
+              let authCodeString = String(data: authCodeData, encoding: .utf8) else {
+            completion(.failure(AuthServiceError.missingAppleAuthorizationCode))
+            return
+        }
+
+        completion(.success(AppleAccountDeletionAuthorization(
+            identityToken: tokenString,
+            authorizationCode: authCodeString,
+            rawNonce: rawNonce
+        )))
+    }
+
+    func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+        completion(.failure(error))
+    }
+
+    func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+        UIApplication.shared.levelUpKeyWindow ?? ASPresentationAnchor()
+    }
+}
+
 private final class AppleSignInCoordinator: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
     private let nonce: String
     private let completion: (Result<AuthSession, Error>) -> Void
@@ -235,14 +349,12 @@ private final class AppleSignInCoordinator: NSObject, ASAuthorizationControllerD
                     userId: user.uid,
                     provider: .apple,
                     email: user.email ?? "",
-                    displayName: resolvedDisplayName
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        .split(whereSeparator: { $0.isWhitespace })
-                        .first
-                        .map(String.init) ?? "",
+                    displayName: levelUpAuthFirstName(from: resolvedDisplayName, email: user.email ?? ""),
                     photoUrl: user.photoURL?.absoluteString ?? "",
                     lastSyncedAt: nil,
-                    providerUserId: appleCredential.user
+                    providerUserId: appleCredential.user,
+                    isNewUser: authResult.additionalUserInfo?.isNewUser,
+                    receivedProviderNameOnSignIn: appleDisplayName != nil
                 )))
             } catch {
                 completion(.failure(error))

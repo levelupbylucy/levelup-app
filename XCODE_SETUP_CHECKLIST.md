@@ -14,10 +14,10 @@ Current native project:
 ## Main App Target
 
 - Product name: `LevelUp`
-- Display name: `LevelUp`
+- Display name: `level up.`
 - Bundle identifier: `com.lucienadvornik.levelup`
 - Team: `M4942ZW3UU`
-- Minimum iOS: `17.0`
+- Minimum iOS: `18.0`
 - Version: keep current marketing version or increase intentionally
 - Build: must be higher than the last uploaded Flutter build
 - App icon: copy from `ios/Runner/Assets.xcassets/AppIcon.appiconset`
@@ -30,7 +30,8 @@ Enable:
 - App Groups
   - `group.com.lucienadvornik.levelup`
 - Push Notifications are not required for local notifications
-- Sign in with Apple is intentionally not enabled yet
+- Sign in with Apple
+- In-App Purchase
 
 ## Firebase
 
@@ -89,4 +90,6 @@ Before uploading native Swift build:
 - Confirm widgets appear in widget gallery.
 - Confirm local notifications ask permission and schedule.
 - Confirm Firebase Storage videos load.
+- Confirm StoreKit products load and Restore Purchase works.
+- Confirm the app and widget both bundle `PrivacyInfo.xcprivacy`.
 - Confirm archive validates in Xcode Organizer.

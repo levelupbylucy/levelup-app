@@ -4,6 +4,11 @@ import Foundation
 import FirebaseFirestore
 #endif
 
+func levelUpCloudLog(_ message: String) {
+    NSLog("%@", message)
+    print(message)
+}
+
 enum CloudUserDefaultValue: Codable, Equatable {
     case string(String)
     case bool(Bool)
@@ -169,6 +174,33 @@ struct CloudAppData: Codable, Equatable {
         self.appStorage = appStorage
     }
 
+    init(profileOnly user: UserProfile) {
+        self.init(
+            user: user,
+            goals: [],
+            tasks: [],
+            taskHistory: [],
+            morningHabits: [],
+            eveningHabits: [],
+            customRoutineHabits: [],
+            standaloneHabits: [],
+            isMorningRoutineVisible: true,
+            isEveningRoutineVisible: true,
+            isCustomRoutineVisible: false,
+            morningRoutineTitle: "MORNING ROUTINE",
+            eveningRoutineTitle: "EVENING ROUTINE",
+            morningRoutineTimeMinutes: 7 * 60,
+            eveningRoutineTimeMinutes: 22 * 60,
+            customRoutineTitle: "ROUTINE",
+            customRoutineTimeMinutes: 14 * 60,
+            morningRoutineTintHex: nil,
+            eveningRoutineTintHex: nil,
+            customRoutineTintHex: nil,
+            reminderSettings: ReminderSettings(),
+            appStorage: nil
+        )
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         user = try container.decodeIfPresent(UserProfile.self, forKey: .user) ?? .empty
@@ -200,34 +232,53 @@ final class FirestoreDataService {
     func resolveExistingUserId(session: AuthSession) async throws -> String? {
         #if canImport(FirebaseFirestore)
         let firestore = Firestore.firestore()
-        if let aliasId = authAliasDocumentId(for: session),
-           let aliasData = try await firestore.collection("authAliases").document(aliasId).getDocument().data(),
-           let userId = aliasData["userId"] as? String,
-           userId.isEmpty == false {
-            return userId
+        if let aliasId = authAliasDocumentId(for: session) {
+            do {
+                if let aliasData = try await firestore.collection("authAliases").document(aliasId).getDocument().data(),
+                   let userId = aliasData["userId"] as? String,
+                   userId.isEmpty == false {
+                    levelUpCloudLog("LevelUp Firestore alias resolved \(session.provider.rawValue) account to user \(userId)")
+                    return userId
+                }
+            } catch {
+                levelUpCloudLog("LevelUp Firestore alias lookup skipped for \(session.provider.rawValue) user \(session.userId): \(error)")
+            }
         }
 
         if let providerUserId = session.providerUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
            providerUserId.isEmpty == false {
-            let snapshot = try await firestore.collection("users")
-                .whereField("auth.providerUserId", isEqualTo: providerUserId)
-                .limit(to: 5)
-                .getDocuments()
-            if let userId = snapshot.documents.first(where: { document in
-                (document.data()["auth"] as? [String: Any])?["provider"] as? String == session.provider.rawValue
-            })?.documentID ?? snapshot.documents.first?.documentID {
-                return userId
+            do {
+                let snapshot = try await firestore.collection("users")
+                    .whereField("auth.providerUserId", isEqualTo: providerUserId)
+                    .limit(to: 5)
+                    .getDocuments()
+                if let userId = snapshot.documents.first(where: { document in
+                    (document.data()["auth"] as? [String: Any])?["provider"] as? String == session.provider.rawValue
+                })?.documentID ?? snapshot.documents.first?.documentID {
+                    levelUpCloudLog("LevelUp Firestore provider id resolved \(session.provider.rawValue) account to user \(userId)")
+                    return userId
+                }
+            } catch {
+                levelUpCloudLog("LevelUp Firestore provider id lookup skipped for \(session.provider.rawValue) user \(session.userId): \(error)")
             }
         }
 
         let email = session.email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard email.isEmpty == false else { return nil }
-        let snapshot = try await firestore.collection("users")
-            .whereField("auth.provider", isEqualTo: session.provider.rawValue)
-            .whereField("auth.email", isEqualTo: email)
-            .limit(to: 1)
-            .getDocuments()
-        return snapshot.documents.first?.documentID
+        do {
+            let snapshot = try await firestore.collection("users")
+                .whereField("auth.provider", isEqualTo: session.provider.rawValue)
+                .whereField("auth.email", isEqualTo: email)
+                .limit(to: 1)
+                .getDocuments()
+            if let userId = snapshot.documents.first?.documentID {
+                levelUpCloudLog("LevelUp Firestore email resolved \(session.provider.rawValue) account to user \(userId)")
+                return userId
+            }
+        } catch {
+            levelUpCloudLog("LevelUp Firestore email lookup skipped for \(session.provider.rawValue) user \(session.userId): \(error)")
+        }
+        return nil
         #else
         return nil
         #endif
@@ -240,7 +291,11 @@ final class FirestoreDataService {
             "auth": data,
             "updatedAt": FieldValue.serverTimestamp()
         ], merge: true)
-        try await saveAuthAlias(userId: userId, session: session)
+        do {
+            try await saveAuthAlias(userId: userId, session: session)
+        } catch {
+            levelUpCloudLog("LevelUp Firestore auth alias save skipped for \(session.provider.rawValue) user \(userId): \(error)")
+        }
         #endif
     }
 
@@ -258,12 +313,21 @@ final class FirestoreDataService {
         #if canImport(FirebaseFirestore)
         let snapshot = try await Firestore.firestore().collection("users").document(userId).getDocument()
         guard let rawData = snapshot.data() else { return nil }
+        levelUpCloudLog("LevelUp Firestore loaded user document \(userId) keys: \(rawData.keys.sorted())")
         if let appData = rawData["appData"] as? [String: Any] {
+            levelUpCloudLog("LevelUp Firestore found appData for user \(userId)")
             return try Firestore.Decoder().decode(CloudAppData.self, from: appData)
         }
         if rawData["user"] != nil || rawData["goals"] != nil || rawData["tasks"] != nil {
+            levelUpCloudLog("LevelUp Firestore found legacy root app data for user \(userId)")
             return try Firestore.Decoder().decode(CloudAppData.self, from: rawData)
         }
+        if let profile = rawData["profile"] as? [String: Any] {
+            levelUpCloudLog("LevelUp Firestore found profile-only document for user \(userId)")
+            let user = try Firestore.Decoder().decode(UserProfile.self, from: profile)
+            return CloudAppData(profileOnly: user)
+        }
+        levelUpCloudLog("LevelUp Firestore user document \(userId) has no appData/profile payload")
         return nil
         #else
         return nil
@@ -279,12 +343,44 @@ final class FirestoreDataService {
             "profile": profile,
             "updatedAt": FieldValue.serverTimestamp()
         ], merge: true)
+        levelUpCloudLog("LevelUp Firestore saved appData for user \(userId): goals=\(data.goals.count), tasks=\(data.tasks.count), morningHabits=\(data.morningHabits.count), eveningHabits=\(data.eveningHabits.count), standaloneHabits=\((data.standaloneHabits ?? []).count)")
         #endif
     }
 
     func deleteUserDocument(userId: String) async throws {
         #if canImport(FirebaseFirestore)
         try await Firestore.firestore().collection("users").document(userId).delete()
+        #endif
+    }
+
+    func saveCommunityFeedback(userId: String, session: AuthSession, rating: Int, message: String, appOpenCount: Int) async throws {
+        #if canImport(FirebaseFirestore)
+        let trimmedMessage = String(message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4_000))
+        try await Firestore.firestore()
+            .collection("users")
+            .document(userId)
+            .collection("feedback")
+            .addDocument(data: [
+                "rating": min(max(rating, 1), 5),
+                "message": trimmedMessage,
+                "messageLength": trimmedMessage.count,
+                "source": "community_rating_prompt",
+                "appOpenCount": appOpenCount,
+                "authProvider": session.provider.rawValue,
+                "email": session.email,
+                "displayName": session.displayName,
+                "createdAt": FieldValue.serverTimestamp()
+            ])
+        try await Firestore.firestore().collection("users").document(userId).setData([
+            "lastCommunityFeedbackAt": FieldValue.serverTimestamp(),
+            "lastCommunityRating": min(max(rating, 1), 5)
+        ], merge: true)
+        #else
+        _ = userId
+        _ = session
+        _ = rating
+        _ = message
+        _ = appOpenCount
         #endif
     }
 

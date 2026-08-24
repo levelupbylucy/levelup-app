@@ -37,6 +37,8 @@ struct AuthSession: Codable, Equatable {
     var photoUrl: String
     var lastSyncedAt: Date?
     var providerUserId: String? = nil
+    var isNewUser: Bool? = nil
+    var receivedProviderNameOnSignIn: Bool? = nil
 
     var isGuest: Bool { provider == .guest }
     var isSignedIn: Bool { provider != .guest }
@@ -49,7 +51,9 @@ struct AuthSession: Codable, Equatable {
             displayName: "Guest",
             photoUrl: "",
             lastSyncedAt: nil,
-            providerUserId: nil
+            providerUserId: nil,
+            isNewUser: nil,
+            receivedProviderNameOnSignIn: nil
         )
     }
 }

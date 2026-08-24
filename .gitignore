@@ -3,9 +3,11 @@
 
 # Xcode / Swift build outputs
 .xcode-derived/
+.xcode-derived-ios17-check/
 DerivedData/
 build/
 .build/
+_ExcludedNativeAssets/
 *.xcarchive/
 *.ipa
 *.dSYM/

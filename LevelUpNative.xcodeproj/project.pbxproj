@@ -25,17 +25,22 @@
 		100000000000000000000110 /* GoalTaskScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000010 /* GoalTaskScheduler.swift */; };
 		100000000000000000000111 /* GoalValidationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000011 /* GoalValidationService.swift */; };
 		100000000000000000000112 /* CalendarService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000012 /* CalendarService.swift */; };
+		100000000000000000000113 /* AnalyticsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000013 /* AnalyticsService.swift */; };
+		100000000000000000000114 /* LevelUpStoreKitService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000014 /* LevelUpStoreKitService.swift */; };
 		100000000000000000000201 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000021 /* Assets.xcassets */; };
 		100000000000000000000202 /* NativeAssets in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000022 /* NativeAssets */; };
 		100000000000000000000203 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000023 /* GoogleService-Info.plist */; };
 		100000000000000000000204 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000024 /* LaunchScreen.storyboard */; };
+		100000000000000000000205 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000025 /* PrivacyInfo.xcprivacy */; };
 		100000000000000000000301 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = 100000000000000000000501 /* FirebaseCore */; };
 		100000000000000000000302 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = 100000000000000000000502 /* FirebaseAuth */; };
 		100000000000000000000303 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = 100000000000000000000503 /* FirebaseFirestore */; };
 		100000000000000000000304 /* FirebaseStorage in Frameworks */ = {isa = PBXBuildFile; productRef = 100000000000000000000504 /* FirebaseStorage */; };
 		100000000000000000000305 /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = 100000000000000000000505 /* GoogleSignIn */; };
+		100000000000000000000306 /* FirebaseAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = 100000000000000000000506 /* FirebaseAnalytics */; };
 		200000000000000000000101 /* LevelUpWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000001 /* LevelUpWidget.swift */; };
 		200000000000000000000201 /* LevelUpWidgetExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 200000000000000000000020 /* LevelUpWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		200000000000000000000202 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000004 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -81,14 +86,18 @@
 		100000000000000000000010 /* GoalTaskScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoalTaskScheduler.swift; sourceTree = "<group>"; };
 		100000000000000000000011 /* GoalValidationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoalValidationService.swift; sourceTree = "<group>"; };
 		100000000000000000000012 /* CalendarService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarService.swift; sourceTree = "<group>"; };
+		100000000000000000000013 /* AnalyticsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalyticsService.swift; sourceTree = "<group>"; };
+		100000000000000000000014 /* LevelUpStoreKitService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LevelUpStoreKitService.swift; sourceTree = "<group>"; };
 		100000000000000000000020 /* LevelUp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LevelUp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		100000000000000000000021 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = NativeProjectFiles/Assets.xcassets; sourceTree = SOURCE_ROOT; };
 		100000000000000000000022 /* NativeAssets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = NativeAssets; sourceTree = SOURCE_ROOT; };
 		100000000000000000000023 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "NativeProjectFiles/GoogleService-Info.plist"; sourceTree = SOURCE_ROOT; };
 		100000000000000000000024 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = NativeProjectFiles/LaunchScreen.storyboard; sourceTree = SOURCE_ROOT; };
+		100000000000000000000025 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = NativeProjectFiles/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
 		200000000000000000000001 /* LevelUpWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LevelUpWidget.swift; sourceTree = "<group>"; };
 		200000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		200000000000000000000003 /* LevelUpWidgetExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LevelUpWidgetExtension.entitlements; sourceTree = "<group>"; };
+		200000000000000000000004 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		200000000000000000000020 /* LevelUpWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = LevelUpWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -102,6 +111,7 @@
 				100000000000000000000303 /* FirebaseFirestore in Frameworks */,
 				100000000000000000000304 /* FirebaseStorage in Frameworks */,
 				100000000000000000000305 /* GoogleSignIn in Frameworks */,
+				100000000000000000000306 /* FirebaseAnalytics in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -124,6 +134,7 @@
 				100000000000000000000022 /* NativeAssets */,
 				100000000000000000000023 /* GoogleService-Info.plist */,
 				100000000000000000000024 /* LaunchScreen.storyboard */,
+				100000000000000000000025 /* PrivacyInfo.xcprivacy */,
 				100000000000000000000042 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -149,6 +160,8 @@
 				100000000000000000000010 /* GoalTaskScheduler.swift */,
 				100000000000000000000011 /* GoalValidationService.swift */,
 				100000000000000000000012 /* CalendarService.swift */,
+				100000000000000000000013 /* AnalyticsService.swift */,
+				100000000000000000000014 /* LevelUpStoreKitService.swift */,
 			);
 			path = SwiftSources;
 			sourceTree = "<group>";
@@ -168,6 +181,7 @@
 				200000000000000000000001 /* LevelUpWidget.swift */,
 				200000000000000000000002 /* Info.plist */,
 				200000000000000000000003 /* LevelUpWidgetExtension.entitlements */,
+				200000000000000000000004 /* PrivacyInfo.xcprivacy */,
 			);
 			path = NativeWidget;
 			sourceTree = "<group>";
@@ -196,6 +210,7 @@
 				100000000000000000000503 /* FirebaseFirestore */,
 				100000000000000000000504 /* FirebaseStorage */,
 				100000000000000000000505 /* GoogleSignIn */,
+				100000000000000000000506 /* FirebaseAnalytics */,
 			);
 			productName = LevelUp;
 			productReference = 100000000000000000000020 /* LevelUp.app */;
@@ -265,6 +280,7 @@
 				100000000000000000000202 /* NativeAssets in Resources */,
 				100000000000000000000203 /* GoogleService-Info.plist in Resources */,
 				100000000000000000000204 /* LaunchScreen.storyboard in Resources */,
+				100000000000000000000205 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -272,6 +288,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				200000000000000000000202 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -300,6 +317,8 @@
 				100000000000000000000110 /* GoalTaskScheduler.swift in Sources */,
 				100000000000000000000111 /* GoalValidationService.swift in Sources */,
 				100000000000000000000112 /* CalendarService.swift in Sources */,
+				100000000000000000000113 /* AnalyticsService.swift in Sources */,
+				100000000000000000000114 /* LevelUpStoreKitService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -601,6 +620,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 100000000000000000000402 /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */;
 			productName = GoogleSignIn;
+		};
+		100000000000000000000506 /* FirebaseAnalytics */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 100000000000000000000401 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAnalytics;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

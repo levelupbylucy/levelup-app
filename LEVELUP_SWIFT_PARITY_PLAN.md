@@ -37,9 +37,9 @@ To replace the Flutter app in App Store Connect, the Swift app must use the same
 | Main bundle identifier | `com.lucienadvornik.levelup` |
 | Widget bundle identifier | `com.lucienadvornik.levelup.widget` |
 | App Group | `group.com.lucienadvornik.levelup` |
-| Display name | `LevelUp` |
+| Display name | `level up.` |
 | Team ID | `M4942ZW3UU` |
-| Minimum iOS target | `17.0` currently used by main app target |
+| Minimum iOS target | `18.0` currently used by main app target |
 | Version | `1.0.0` currently |
 | Build number | Must be higher than the last uploaded build |
 

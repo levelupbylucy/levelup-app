@@ -9,7 +9,7 @@ Current Flutter source:
 Replacement rule for App Store Connect:
 
 - Keep the same main bundle identifier: `com.lucienadvornik.levelup`
-- Keep the same display name: `LevelUp`
+- Keep the same display name: `level up.`
 - Keep the same Apple team: `M4942ZW3UU`
 - Keep the same App Group: `group.com.lucienadvornik.levelup`
 - Keep the widget bundle identifier: `com.lucienadvornik.levelup.widget`

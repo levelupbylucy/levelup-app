@@ -23,6 +23,8 @@ struct LevelUpSwiftApp: App {
     @UIApplicationDelegateAdaptor(LevelUpAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var state: LevelUpAppState
+    @AppStorage(LevelUpLanguage.storageKey) private var selectedLanguageRaw = LevelUpLanguage.defaultLanguage.rawValue
+    @AppStorage("level_up_is_pro") private var isPro = false
 
     init() {
         LevelUpFirebaseBootstrap.configureIfNeeded()
@@ -35,18 +37,41 @@ struct LevelUpSwiftApp: App {
         WindowGroup {
             LevelUpRootView()
                 .environmentObject(state)
+                .environment(\.locale, Locale(identifier: selectedLanguage.localeIdentifier))
                 .onAppear {
                     Task {
                         await state.load()
                     }
                 }
+                .task {
+                    if await LevelUpStoreKitService.purchasedProEntitlement() {
+                        isPro = true
+                    }
+                    await observeStoreKitTransactions()
+                }
                 .onChange(of: scenePhase) { _, phase in
-                    guard phase == .active else { return }
                     Task {
-                        await state.syncFromWidgetIfNeeded()
+                        if phase == .active {
+                            await state.syncFromWidgetIfNeeded()
+                        } else if phase == .background {
+                            await state.saveCurrentAccountSnapshotAndFlush()
+                        }
                     }
                 }
         }
+    }
+
+    @MainActor
+    private func observeStoreKitTransactions() async {
+        _ = LevelUpStoreKitService.observeProTransactions { hasPro in
+            if hasPro {
+                isPro = true
+            }
+        }
+    }
+
+    private var selectedLanguage: LevelUpLanguage {
+        LevelUpLanguage.storedLanguage ?? LevelUpLanguage.defaultLanguage
     }
 }
 
